@@ -1,101 +1,158 @@
-# Deal Dojo - Real-time Negotiation Simulator
+# 谈判道场 (Deal Dojo) - 实时谈判模拟器
 
-A web application to practice negotiation skills from two classic books:
-- **"Secrets of Power Negotiating"** (Roger Dawson)
-- **"Getting to Yes"** (Harvard)
+基于哈佛经典谈判术的 AI 谈判练习平台，帮助你在安全的环境中提升谈判技巧。
 
-## Features
+## 功能特点
 
-- **Split-screen "Financial Terminal" interface** - Dark mode with monospace fonts
-- **Two negotiation scenarios:**
-  - Buying a Used Car
-  - Salary Negotiation
-- **Real-time AI opponent** - Responds dynamically to your messages
-- **Live HUD metrics:**
-  - Deal Value Meter
-  - Relationship Thermometer
-  - Analysis Log with skill citations and mentor tips
+### 丰富的谈判场景
+- **20+ 预设场景**：涵盖商务、生活、职场等多种场景
+- **价值型谈判**：二手车、薪资、供应商、租房、并购等
+- **利益型谈判**：橙子之争、邻里纠纷、项目延期、资源争夺等
+- **困难模式**：8 个高难度场景，回合数更少、对手更强硬
+- **自定义场景**：支持创建和 AI 随机生成场景
 
-## Tech Stack
+### 智能 AI 对手
+- 基于场景角色设定的动态响应
+- 运用各种谈判策略（锚定效应、高权威、情感施压等）
+- 实时关系和价值追踪
 
-- **Backend:** FastAPI (Python 3.10+)
-- **Templating:** Jinja2
-- **Styling:** Tailwind CSS (via CDN)
-- **Interactivity:** Vanilla JavaScript
+### 哈佛谈判术分析
+- **实时技能识别**：识别你使用的谈判技巧
+- **AI 深度分析**：谈判结束后提供专业分析报告
+- **五大原则评分**：
+  - 人事分离（把人和问题分开）
+  - 利益聚焦（关注利益而非立场）
+  - 双赢方案（创造互利选项）
+  - 客观标准（使用客观依据）
+  - BATNA 运用（最佳替代方案）
 
-## Project Structure
+### 界面特点
+- 金融终端风格深色界面
+- 实时 HUD 仪表盘
+- 对话历史和进度追踪
+- 响应式设计，支持移动端
 
+## 技术栈
+
+- **后端**：FastAPI (Python 3.10+)
+- **前端**：Vanilla JavaScript + Tailwind CSS
+- **AI**：OpenRouter API（支持多种模型）
+- **模板**：Jinja2
+
+## 快速开始
+
+### 1. 克隆项目
+```bash
+git clone https://github.com/Mingyu-Xu-98/negotiator.git
+cd negotiator
 ```
-.
-├── app.py                 # FastAPI application with negotiation logic
-├── templates/
-│   └── index.html        # Main page template
-├── static/
-│   └── app.js            # Frontend JavaScript
-└── requirements.txt      # Python dependencies
-```
 
-## Installation
-
-1. Create a virtual environment:
+### 2. 创建虚拟环境
 ```bash
 python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+source venv/bin/activate  # Windows: venv\Scripts\activate
 ```
 
-2. Install dependencies:
+### 3. 安装依赖
 ```bash
 pip install -r requirements.txt
 ```
 
-3. Run the application:
+### 4. 启动服务
+
+本机访问：
 ```bash
 uvicorn app:app --reload
+# 访问 http://localhost:8000
 ```
 
-4. Open your browser to:
+局域网访问（允许其他设备访问）：
+```bash
+uvicorn app:app --host 0.0.0.0 --port 8000
+# 访问 http://你的IP:8000
 ```
-http://localhost:8000
+
+### 5. 配置 API Key
+首次使用时，点击页面右上角设置图标，输入 OpenRouter API Key。
+
+## 项目结构
+
+```
+.
+├── app.py                 # FastAPI 应用主文件
+├── templates/
+│   └── index.html        # 主页面模板
+├── static/
+│   └── app.js            # 前端 JavaScript
+├── scenarios.json        # 自定义场景存储
+└── requirements.txt      # Python 依赖
 ```
 
-## How to Use
+## 使用指南
 
-1. **Select a scenario** from the dropdown menu (Car Deal or Salary Negotiation)
-2. **Type your response** to the opponent and press Enter or click SEND
-3. **Watch the HUD** update in real-time:
-   - The Deal Value Meter shows your progress toward the target price
-   - The Relationship Thermometer shows rapport with your opponent
-   - The Analysis Log provides skill citations and mentor tips
-4. **Reset** at any time to start over or try a different scenario
+### 选择场景
+1. 在首页浏览场景卡片
+2. 查看场景类型（价值型/利益型）和难度（普通/困难）
+3. 点击「开始谈判」进入
 
-## Negotiation Skills Referenced
+### 进行谈判
+1. 阅读场景背景和你的目标
+2. 在输入框中输入你的谈判策略
+3. 观察实时 HUD 变化：
+   - **交易价值**：当前谈判价格进展
+   - **关系温度**：与对手的关系状态
+   - **回合进度**：剩余谈判回合数
 
-### From "Secrets of Power Negotiating":
-- The Flinch
-- The Reluctant Buyer/Seller
-- The Higher Authority
-- The Decoy Issue
-- Never Say Yes
+### 查看分析
+- 谈判结束后自动生成 AI 分析报告
+- 包含成功/失败判定、策略评估、改进建议
+- 基于哈佛谈判术五大原则评分
 
-### From "Getting to Yes":
-- Separate People from Problem
-- Focus on Interests, Not Positions
-- Invent Options for Mutual Gain
-- Use Objective Criteria
-- Know Your BATNA
+## 困难模式场景
 
-## API Endpoints
+| 场景 | 回合数 | 挑战特点 |
+|------|--------|----------|
+| 二手车谈判 | 8 | 精明车商，目标价更低 |
+| 薪资谈判（困难） | 6 | 上司会用各种策略压价 |
+| 供应商涨价（困难） | 6 | 面临断供威胁 |
+| 橙子之争（限时） | 5 | 必须快速发现利益 |
+| 项目延期（困难） | 6 | CEO 明天要演示 |
+| 客户投诉（困难） | 5 | KOL 正在直播维权 |
+| 劳资谈判（罢工倒计时） | 8 | 48 小时后罢工生效 |
+| 医疗纠纷（困难） | 6 | 家属拉横幅，记者到场 |
 
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/` | GET | Main application page |
-| `/api/scenarios` | GET | List all scenarios |
-| `/api/scenario/{id}` | GET | Get specific scenario |
-| `/api/negotiate` | POST | Process negotiation message |
-| `/api/reset` | POST | Reset negotiation state |
-| `/api/state` | GET | Get current state |
-| `/api/skills` | GET | Get all negotiation skills |
+## API 接口
+
+| 接口 | 方法 | 描述 |
+|------|------|------|
+| `/` | GET | 主页面 |
+| `/api/scenarios` | GET | 获取所有场景 |
+| `/api/scenarios` | POST | 创建新场景 |
+| `/api/scenarios/generate` | POST | AI 生成随机场景 |
+| `/api/scenarios/{id}` | DELETE | 删除场景 |
+| `/api/negotiate` | POST | 发送谈判消息 |
+| `/api/skills` | GET | 获取谈判技能库 |
+
+## 谈判技能参考
+
+### 哈佛经典（Getting to Yes）
+- 人事分离：把人和问题分开处理
+- 利益聚焦：关注背后的利益，而非表面立场
+- 双赢方案：创造让双方都受益的选项
+- 客观标准：用客观依据支撑你的主张
+- BATNA：了解你的最佳替代方案
+
+### 谈判力量技巧（Secrets of Power Negotiating）
+- 畏缩反应：对报价表现出震惊
+- 不情愿策略：表现出犹豫不决
+- 高权威策略：借助更高权威拒绝
+- 诱饵议题：用次要问题换取让步
+- 永不首肯：不要立即接受第一个报价
 
 ## License
 
 MIT
+
+## 作者
+
+徐明宇 (Mingyu Xu)
