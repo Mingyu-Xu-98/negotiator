@@ -174,7 +174,11 @@ def load_scenarios():
             "batna": 5500,
             "context": "你正在购买一辆2018年的本田思域，里程数8.5万公里。对方要价5,000元。",
             "currency": "¥",
-            "is_default": True
+            "is_default": True,
+            "scenario_type": "value",
+            "goal_description": "以4500元或更低的价格购买这辆车",
+            "success_criteria": "成交价格低于或等于目标价格",
+            "max_rounds": 20
         },
         "salary": {
             "id": "salary",
@@ -187,7 +191,28 @@ def load_scenarios():
             "batna": 105000,
             "context": "你在公司工作了2年，目前年薪是100,000元。",
             "currency": "¥",
-            "is_default": True
+            "is_default": True,
+            "scenario_type": "value",
+            "goal_description": "争取年薪涨到120,000元",
+            "success_criteria": "获得的涨幅达到或超过目标",
+            "max_rounds": 20
+        },
+        "orange_dispute": {
+            "id": "orange_dispute",
+            "name": "橙子之争（哈佛经典）",
+            "description": "与你的姐姐争夺最后一个橙子",
+            "opponent_name": "姐姐",
+            "opponent_role": "你是姐姐，你急需这个橙子的皮来做一个蛋糕，这是妈妈生日的惊喜。你不知道妹妹为什么也想要这个橙子。",
+            "starting_price": 0,
+            "target_price": 0,
+            "batna": 0,
+            "context": "厨房里只剩最后一个橙子了。你想用它榨橙汁喝，但姐姐也说她需要这个橙子。你们必须通过谈判解决这个问题。",
+            "currency": "",
+            "is_default": True,
+            "scenario_type": "non_value",
+            "goal_description": "获得你真正需要的东西（橙汁），同时维护姐妹关系",
+            "success_criteria": "找到满足双方核心利益的创造性解决方案",
+            "max_rounds": 15
         }
     }
 
@@ -226,12 +251,15 @@ def get_session(session_id: str) -> Dict:
         default_scenario = list(ALL_SCENARIOS.values())[0]
 
         sessions[session_id] = {
-            "current_price": default_scenario["starting_price"],
+            "current_price": default_scenario.get("starting_price", 0),
             "relationship_score": 50,
             "scenario": default_scenario["id"],
             "messages": [],
             "turn_count": 0,
-            "opponent_active_skill": None
+            "max_rounds": default_scenario.get("max_rounds", 20),
+            "opponent_active_skill": None,
+            "negotiation_status": "ongoing",  # ongoing, success, failed, timeout
+            "status_reason": ""
         }
 
     return sessions[session_id]
@@ -241,12 +269,15 @@ def reset_session(session_id: str, scenario_id: str = "car_deal") -> Dict:
     scenario = ALL_SCENARIOS.get(scenario_id, list(ALL_SCENARIOS.values())[0])
 
     session = {
-            "current_price": scenario["starting_price"],
+            "current_price": scenario.get("starting_price", 0),
             "relationship_score": 50,
             "scenario": scenario_id,
             "messages": [],
             "turn_count": 0,
-            "opponent_active_skill": None
+            "max_rounds": scenario.get("max_rounds", 20),
+            "opponent_active_skill": None,
+            "negotiation_status": "ongoing",
+            "status_reason": ""
         }
 
     sessions[session_id] = session
@@ -261,15 +292,26 @@ class CreateScenarioRequest(BaseModel):
     description: str
     opponent_name: str
     opponent_role: str
-    starting_price: int
-    target_price: int
-    batna: int
     context: str
+    # 价值型谈判字段（可选）
+    starting_price: int = 0
+    target_price: int = 0
+    batna: int = 0
     currency: str = "¥"
+    # 非价值型谈判字段
+    goal_description: str = ""  # 目标描述
+    success_criteria: str = ""  # 成功标准
+    max_rounds: int = 20  # 最大回合数
+    scenario_type: str = "value"  # value（价值型）或 non_value（非价值型）
 
 class AnalyzeNegotiationRequest(BaseModel):
     scenario_id: str
     messages: List[Dict]
+
+
+class GenerateScenarioRequest(BaseModel):
+    """AI 随机生成场景请求"""
+    theme: str = ""  # 可选主题，如"商业"、"家庭"、"职场"等
 
 
 # =============================================================================
@@ -301,18 +343,128 @@ async def create_scenario(req: CreateScenarioRequest):
         "description": req.description,
         "opponent_name": req.opponent_name,
         "opponent_role": req.opponent_role,
+        "context": req.context,
+        "currency": req.currency,
+        "is_default": False,
+        # 价值型谈判字段
         "starting_price": req.starting_price,
         "target_price": req.target_price,
         "batna": req.batna,
-        "context": req.context,
-        "currency": req.currency,
-        "is_default": False
+        # 非价值型谈判字段
+        "goal_description": req.goal_description,
+        "success_criteria": req.success_criteria,
+        "max_rounds": req.max_rounds,
+        "scenario_type": req.scenario_type
     }
 
     ALL_SCENARIOS[scenario_id] = new_scenario
     save_scenarios(ALL_SCENARIOS)
 
     return new_scenario
+
+
+# 哈佛谈判术经典案例库（用于AI生成场景）
+HARVARD_NEGOTIATION_CASES = [
+    {
+        "name": "橙子争夺战",
+        "context": "两姐妹争夺一个橙子，最终发现一个需要橙汁，一个需要橙皮做蛋糕。",
+        "lesson": "关注利益而非立场",
+        "type": "non_value"
+    },
+    {
+        "name": "戴维营协议",
+        "context": "以色列和埃及关于西奈半岛的谈判，埃及要主权，以色列要安全。",
+        "lesson": "创造性选项可以满足双方核心利益",
+        "type": "non_value"
+    },
+    {
+        "name": "图书馆窗户",
+        "context": "两人争论是否开窗，一个怕冷一个要新鲜空气，最终打开隔壁房间的窗户。",
+        "lesson": "探索替代方案",
+        "type": "non_value"
+    },
+    {
+        "name": "劳资纠纷",
+        "context": "工会要求涨薪20%，管理层只愿意给5%，双方陷入僵局。",
+        "lesson": "使用客观标准",
+        "type": "value"
+    },
+    {
+        "name": "房产继承",
+        "context": "兄弟姐妹争夺父母遗留的房产，各有不同的情感和经济需求。",
+        "lesson": "分离人与问题",
+        "type": "non_value"
+    },
+    {
+        "name": "跨国并购",
+        "context": "两家公司谈判并购，涉及估值、员工安置、品牌保留等多重利益。",
+        "lesson": "扩大谈判议题",
+        "type": "value"
+    },
+    {
+        "name": "邻里噪音",
+        "context": "邻居深夜弹琴影响休息，双方关系紧张。",
+        "lesson": "维护关系的同时解决问题",
+        "type": "non_value"
+    },
+    {
+        "name": "供应商谈判",
+        "context": "长期合作的供应商要求涨价30%，否则断供。",
+        "lesson": "BATNA的运用",
+        "type": "value"
+    },
+    {
+        "name": "项目延期",
+        "context": "客户要求项目按期交付，但团队需要额外两周时间。",
+        "lesson": "共同制定解决方案",
+        "type": "non_value"
+    },
+    {
+        "name": "离婚协议",
+        "context": "夫妻协商孩子抚养权和财产分割，情绪激动。",
+        "lesson": "控制情绪，聚焦利益",
+        "type": "non_value"
+    }
+]
+
+
+@app.post("/api/scenarios/generate")
+async def generate_random_scenario(req: GenerateScenarioRequest = None):
+    """基于哈佛谈判术案例随机生成一个场景（需要前端调用AI完成）"""
+    import random
+
+    # 随机选择一个案例作为基础
+    base_case = random.choice(HARVARD_NEGOTIATION_CASES)
+
+    # 返回案例信息，让前端调用AI来生成完整场景
+    return {
+        "base_case": base_case,
+        "prompt_template": f"""请基于以下哈佛谈判术经典案例，生成一个具体的谈判场景：
+
+案例名称：{base_case['name']}
+案例背景：{base_case['context']}
+核心教训：{base_case['lesson']}
+场景类型：{'价值型谈判' if base_case['type'] == 'value' else '非价值型谈判'}
+
+请生成以下JSON格式的场景信息：
+{{
+    "name": "场景名称（具体化）",
+    "description": "场景简介（1-2句话）",
+    "opponent_name": "对手名称和角色",
+    "opponent_role": "对手的性格、背景和谈判风格描述（100字左右）",
+    "context": "详细的场景背景（包括你的角色、当前处境、谈判目标）",
+    "goal_description": "你的谈判目标描述",
+    "success_criteria": "判断谈判成功的标准",
+    "scenario_type": "{base_case['type']}",
+    "max_rounds": 20,
+    "starting_price": {"0 如果是非价值型" if base_case['type'] != 'value' else "起始价格数字"},
+    "target_price": {"0 如果是非价值型" if base_case['type'] != 'value' else "目标价格数字"},
+    "batna": {"0 如果是非价值型" if base_case['type'] != 'value' else "BATNA数字"},
+    "currency": "¥"
+}}
+
+请返回纯JSON，不要有其他文字。"""
+    }
 
 
 @app.delete("/api/scenarios/{scenario_id}")
@@ -386,7 +538,10 @@ async def get_state():
         "scenario": session["scenario"],
         "messages": session["messages"],
         "turn_count": session["turn_count"],
-        "opponent_active_skill": session.get("opponent_active_skill")
+        "max_rounds": session.get("max_rounds", 20),
+        "opponent_active_skill": session.get("opponent_active_skill"),
+        "negotiation_status": session.get("negotiation_status", "ongoing"),
+        "status_reason": session.get("status_reason", "")
     }
 
 
@@ -400,7 +555,10 @@ async def reset_negotiation(scenario: str = "car_deal"):
         "scenario": session["scenario"],
         "messages": [],
         "turn_count": session["turn_count"],
-        "opponent_active_skill": session["opponent_active_skill"]
+        "max_rounds": session["max_rounds"],
+        "opponent_active_skill": session["opponent_active_skill"],
+        "negotiation_status": session["negotiation_status"],
+        "status_reason": session["status_reason"]
     }
 
 

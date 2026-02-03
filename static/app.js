@@ -13,6 +13,7 @@ const AppState = {
     scenario: 'car_deal',
     messages: [],
     turnCount: 0,
+    maxRounds: 20,
     scenarios: {},
     isTyping: false,
     apiKey: '',
@@ -20,7 +21,9 @@ const AppState = {
     conversationHistory: [],
     opponentActiveSkill: null,
     currentView: 'scenarios', // negotiation, scenarios, analysis
-    customScenarios: []
+    customScenarios: [],
+    negotiationStatus: 'ongoing', // ongoing, success, failed, timeout
+    statusReason: ''
 };
 
 // 场景配置
@@ -74,6 +77,13 @@ You act as Opponent in a negotiation, but you return data in JSON format to upda
 - You check if the user is focusing on "Interests" vs "Positions".
 - Provide constructive feedback in Chinese.
 
+**Role 3: The Judge (Harvard Negotiation Principles)**
+Based on Harvard's "Getting to Yes" principles, you MUST evaluate if the negotiation should end:
+- SUCCESS conditions: User achieved their goal, found win-win solution, reached agreement that satisfies both parties' core interests
+- FAILURE conditions: Relationship completely broken, negotiation deadlock with no progress, user made unrecoverable mistakes (e.g., threats, insults)
+- For value negotiations: compare current price with target/BATNA
+- For non-value negotiations: assess if user found creative solutions addressing underlying interests
+
 **Response Format (JSON ONLY):**
 \`\`\`json
 {
@@ -81,6 +91,8 @@ You act as Opponent in a negotiation, but you return data in JSON format to upda
   "opponent_active_skill": "The Flinch",
   "mood_score_change": -5,
   "deal_price_counter": 50000,
+  "negotiation_status": "ongoing",
+  "status_reason": "",
   "mentor_analysis": {
     "feedback": "Your advice to the user in Chinese.",
     "skill_citation": "Getting to Yes - Separate People from Problem",
@@ -96,7 +108,10 @@ You act as Opponent in a negotiation, but you return data in JSON format to upda
 4. Parse the user's price offers carefully and update deal_price_counter accordingly
 5. mood_score_change: -10 to +10 (positive = better relationship)
 6. mentor_analysis.skill_citation: MUST reference a principle from Skill Set B or a tactic from Skill Set A
-7. mentor_analysis.feedback: Brief Chinese tip if the user did well or needs improvement`;
+7. mentor_analysis.feedback: Brief Chinese tip if the user did well or needs improvement
+8. negotiation_status: MUST be one of: "ongoing" (continue), "success" (user achieved goal), "failed" (negotiation broke down)
+9. status_reason: If status is not "ongoing", explain WHY in Chinese (e.g., "达成双赢协议" or "关系破裂，对方拒绝继续谈判")
+10. For non-value negotiations (no price), focus on whether interests are being addressed, not positions`;
 
 // ========================================
 // DOM 元素
@@ -179,13 +194,43 @@ async function callOpenRouterAPI(userMessage) {
         throw new Error('请先在设置中输入您的 OpenRouter API Key');
     }
 
+    // 获取当前场景配置
+    const config = ScenarioConfig[AppState.scenario] || AppState.scenarios[AppState.scenario] || {};
+    const scenarioType = config.scenario_type || config.scenarioType || 'value';
+    const goalDescription = config.goal_description || config.goalDescription || '';
+    const successCriteria = config.success_criteria || config.successCriteria || '';
+    const maxRounds = config.max_rounds || config.maxRounds || AppState.maxRounds || 20;
+
+    // 构建场景上下文
+    let scenarioContext = `Current Scenario: ${config.name || AppState.scenario}
+Scenario Type: ${scenarioType === 'value' ? 'Value-based (price negotiation)' : 'Non-value (interest-based negotiation)'}
+Opponent: ${config.opponentRole || config.opponent_role}
+Your Goal: ${goalDescription}
+Success Criteria: ${successCriteria}
+Current Turn: ${AppState.turnCount + 1}/${maxRounds}
+Relationship Score: ${AppState.relationshipScore}`;
+
+    if (scenarioType === 'value') {
+        scenarioContext += `
+Starting Price: ${config.startingPrice || config.starting_price}
+Target Price: ${config.targetPrice || config.target_price}
+BATNA: ${config.batna}
+Current Price: ${AppState.currentPrice}`;
+    }
+
+    // 检查是否即将超时
+    if (AppState.turnCount + 1 >= maxRounds) {
+        scenarioContext += `
+⚠️ WARNING: This is the LAST round! If no agreement is reached, the negotiation will END as TIMEOUT/FAILED.`;
+    }
+
     // 构建消息历史
     const messages = [
         { role: 'system', content: SYSTEM_PROMPT },
         ...AppState.conversationHistory.slice(-10),
         {
             role: 'user',
-            content: `Current Scenario: ${AppState.scenario}\nOpponent: ${ScenarioConfig[AppState.scenario].opponentRole}\nStarting Price: ${ScenarioConfig[AppState.scenario].startingPrice}\nTarget Price: ${ScenarioConfig[AppState.scenario].targetPrice}\nBATNA: ${ScenarioConfig[AppState.scenario].batna}\nCurrent Price: ${AppState.currentPrice}\nRelationship Score: ${AppState.relationshipScore}\n\nUser says: "${userMessage}"`
+            content: `${scenarioContext}\n\nUser says: "${userMessage}"`
         }
     ];
 
@@ -225,10 +270,18 @@ async function callOpenRouterAPI(userMessage) {
             AppState.opponentActiveSkill = result.opponent_active_skill;
         }
 
+        // 更新谈判状态
+        if (result.negotiation_status) {
+            AppState.negotiationStatus = result.negotiation_status;
+            AppState.statusReason = result.status_reason || '';
+        }
+
         return {
             opponent_reply: result.reply_text || "我需要更多信息。",
             new_price: result.deal_price_counter || AppState.currentPrice,
             new_relationship_score: Math.max(0, Math.min(100, AppState.relationshipScore + (result.mood_score_change || 0))),
+            negotiation_status: result.negotiation_status || 'ongoing',
+            status_reason: result.status_reason || '',
             analysis: {
                 skill_source_cited: result.mentor_analysis?.skill_citation || "谈判技巧分析",
                 mentor_tip: result.mentor_analysis?.feedback || "继续努力！",
@@ -481,7 +534,18 @@ function updateAnalysisLog(analysis) {
  */
 function updateTurnCount(count) {
     AppState.turnCount = count;
-    Elements.turnCount.textContent = count;
+    const config = ScenarioConfig[AppState.scenario] || AppState.scenarios[AppState.scenario] || {};
+    const maxRounds = config.max_rounds || config.maxRounds || AppState.maxRounds || 20;
+    Elements.turnCount.textContent = `${count}/${maxRounds}`;
+
+    // 如果接近限制，显示警告
+    if (count >= maxRounds - 3 && count < maxRounds) {
+        Elements.turnCount.className = 'text-terminal-warning font-bold';
+    } else if (count >= maxRounds) {
+        Elements.turnCount.className = 'text-terminal-danger font-bold';
+    } else {
+        Elements.turnCount.className = '';
+    }
 }
 
 /**
@@ -708,20 +772,34 @@ function closeScenarioModal() {
 }
 
 async function saveNewScenario() {
+    const scenarioType = document.getElementById('scenarioTypeInput')?.value || 'value';
+    const isValueType = scenarioType === 'value';
+
     const scenarioData = {
         name: Elements.scenarioNameInput.value.trim(),
         description: Elements.scenarioDescriptionInput.value.trim(),
         opponent_name: Elements.opponentNameInput.value.trim(),
         opponent_role: Elements.opponentRoleInput.value.trim(),
-        starting_price: parseInt(Elements.startingPriceInput.value),
-        target_price: parseInt(Elements.targetPriceInput.value),
-        batna: parseInt(Elements.batnaInput.value),
         context: Elements.scenarioContextInput.value.trim(),
-        currency: Elements.currencyInput.value.trim() || '¥'
+        currency: Elements.currencyInput.value.trim() || '¥',
+        // 价值型字段
+        starting_price: parseInt(Elements.startingPriceInput.value) || 0,
+        target_price: parseInt(Elements.targetPriceInput.value) || 0,
+        batna: parseInt(Elements.batnaInput.value) || 0,
+        // 新增字段
+        scenario_type: scenarioType,
+        goal_description: document.getElementById('goalDescriptionInput')?.value.trim() || '',
+        success_criteria: document.getElementById('successCriteriaInput')?.value.trim() || '',
+        max_rounds: parseInt(document.getElementById('maxRoundsInput')?.value) || 20
     };
 
-    if (!scenarioData.name || !scenarioData.starting_price) {
-        showToast('请填写场景名称和起始价格', 'warning');
+    if (!scenarioData.name) {
+        showToast('请填写场景名称', 'warning');
+        return;
+    }
+
+    if (!scenarioData.goal_description) {
+        showToast('请填写谈判目标描述', 'warning');
         return;
     }
 
@@ -737,6 +815,111 @@ async function saveNewScenario() {
     }
 }
 
+/**
+ * AI 随机生成场景
+ */
+async function generateRandomScenario() {
+    const apiKey = localStorage.getItem('dealDojo_apiKey') || AppState.apiKey;
+    if (!apiKey) {
+        showToast('请先在设置中输入您的 OpenRouter API Key', 'warning');
+        openSettingsModal();
+        return;
+    }
+
+    showToast('正在生成场景...', 'info');
+
+    try {
+        // 获取随机案例模板
+        const response = await fetch('/api/scenarios/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+
+        if (!response.ok) throw new Error('获取场景模板失败');
+
+        const data = await response.json();
+        const prompt = data.prompt_template;
+
+        // 调用 AI 生成完整场景
+        const modelName = localStorage.getItem('dealDojo_modelName') || AppState.modelName;
+        const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${apiKey}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': window.location.origin,
+                'X-Title': 'Deal Dojo Negotiation Trainer'
+            },
+            body: JSON.stringify({
+                model: modelName,
+                messages: [
+                    { role: 'system', content: '你是一个谈判场景设计专家。请严格按照要求返回JSON格式。' },
+                    { role: 'user', content: prompt }
+                ],
+                temperature: 0.8,
+                max_tokens: 1500,
+                response_format: { type: 'json_object' }
+            })
+        });
+
+        if (!aiResponse.ok) throw new Error('AI 生成失败');
+
+        const aiData = await aiResponse.json();
+        const content = aiData.choices[0].message.content;
+        const cleanedContent = content.replace(/```json\n?|\n?```/g, '').trim();
+        const scenarioData = JSON.parse(cleanedContent);
+
+        // 填充表单
+        fillScenarioForm(scenarioData);
+        openScenarioModal();
+        showToast('场景已生成，请确认并保存', 'success');
+
+    } catch (error) {
+        console.error('生成场景失败:', error);
+        showToast('生成场景失败: ' + error.message, 'error');
+    }
+}
+
+/**
+ * 填充场景表单
+ */
+function fillScenarioForm(data) {
+    Elements.scenarioNameInput.value = data.name || '';
+    Elements.scenarioDescriptionInput.value = data.description || '';
+    Elements.opponentNameInput.value = data.opponent_name || '';
+    Elements.opponentRoleInput.value = data.opponent_role || '';
+    Elements.scenarioContextInput.value = data.context || '';
+    Elements.currencyInput.value = data.currency || '¥';
+    Elements.startingPriceInput.value = data.starting_price || 0;
+    Elements.targetPriceInput.value = data.target_price || 0;
+    Elements.batnaInput.value = data.batna || 0;
+
+    // 新增字段
+    const scenarioTypeInput = document.getElementById('scenarioTypeInput');
+    const goalDescriptionInput = document.getElementById('goalDescriptionInput');
+    const successCriteriaInput = document.getElementById('successCriteriaInput');
+    const maxRoundsInput = document.getElementById('maxRoundsInput');
+
+    if (scenarioTypeInput) scenarioTypeInput.value = data.scenario_type || 'value';
+    if (goalDescriptionInput) goalDescriptionInput.value = data.goal_description || '';
+    if (successCriteriaInput) successCriteriaInput.value = data.success_criteria || '';
+    if (maxRoundsInput) maxRoundsInput.value = data.max_rounds || 20;
+
+    // 根据场景类型显示/隐藏价格字段
+    togglePriceFields(data.scenario_type || 'value');
+}
+
+/**
+ * 切换价格字段显示
+ */
+function togglePriceFields(scenarioType) {
+    const priceFieldsContainer = document.getElementById('priceFieldsContainer');
+    if (priceFieldsContainer) {
+        priceFieldsContainer.style.display = scenarioType === 'value' ? 'grid' : 'none';
+    }
+}
+
 async function loadCustomScenario(scenarioId) {
     const response = await fetch(`/api/scenario/${scenarioId}`);
     if (response.ok) {
@@ -744,20 +927,37 @@ async function loadCustomScenario(scenarioId) {
 
         // 设置为当前场景
         ScenarioConfig[scenarioId] = {
+            id: scenarioId,
             name: scenario.name,
             opponentName: scenario.opponent_name,
+            opponent_name: scenario.opponent_name,
             opponentRole: scenario.opponent_role,
-            startingPrice: scenario.starting_price,
-            targetPrice: scenario.target_price,
-            batna: scenario.batna,
+            opponent_role: scenario.opponent_role,
+            startingPrice: scenario.starting_price || 0,
+            starting_price: scenario.starting_price || 0,
+            targetPrice: scenario.target_price || 0,
+            target_price: scenario.target_price || 0,
+            batna: scenario.batna || 0,
             context: scenario.context,
             currency: scenario.currency || '¥',
-            opponentRole: scenario.opponent_role
+            // 新字段
+            scenario_type: scenario.scenario_type || 'value',
+            scenarioType: scenario.scenario_type || 'value',
+            goal_description: scenario.goal_description || '',
+            goalDescription: scenario.goal_description || '',
+            success_criteria: scenario.success_criteria || '',
+            successCriteria: scenario.success_criteria || '',
+            max_rounds: scenario.max_rounds || 20,
+            maxRounds: scenario.max_rounds || 20
         };
 
         AppState.scenario = scenarioId;
+        AppState.maxRounds = scenario.max_rounds || 20;
+        AppState.negotiationStatus = 'ongoing';
+        AppState.statusReason = '';
         renderNegotiationView(scenarioId);
         showView('negotiation');
+        performReset();
     }
 }
 
@@ -769,27 +969,47 @@ function renderScenarioCards() {
     const allScenarios = [...Object.values(ScenarioConfig), ...AppState.customScenarios];
 
     Elements.scenariosGrid.innerHTML = allScenarios.map(s => {
-        const startPrice = s.starting_price || s.startingPrice;
-        const targetPrice = s.target_price || s.targetPrice;
+        const startPrice = s.starting_price || s.startingPrice || 0;
+        const targetPrice = s.target_price || s.targetPrice || 0;
         const opponentName = s.opponent_name || s.opponentName;
         const currency = s.currency || '¥';
         const description = s.description || s.context || '';
+        const scenarioType = s.scenario_type || s.scenarioType || 'value';
+        const goalDescription = s.goal_description || s.goalDescription || '';
+        const maxRounds = s.max_rounds || s.maxRounds || 20;
+        const isValueType = scenarioType === 'value';
 
         return `
             <div class="scenario-card bg-slate-900 border border-slate-700 rounded-lg p-5 hover:border-terminal-accent transition-all">
-                <div class="text-terminal-accent font-semibold text-lg mb-2">${escapeHtml(s.name)}</div>
+                <div class="flex items-center gap-2 mb-2">
+                    <div class="text-terminal-accent font-semibold text-lg">${escapeHtml(s.name)}</div>
+                    <span class="text-xs ${isValueType ? 'bg-blue-900 text-blue-300' : 'bg-purple-900 text-purple-300'} px-2 py-0.5 rounded">
+                        ${isValueType ? '价值型' : '利益型'}
+                    </span>
+                </div>
                 <div class="text-terminal-textDim text-sm mb-3">${escapeHtml(description)}</div>
                 ${s.is_default ? '<span class="text-xs text-terminal-warning bg-slate-800 px-2 py-1 rounded">默认场景</span>' : ''}
-                <div class="flex items-center gap-2 mt-3">
+
+                <!-- 谈判目标 -->
+                <div class="mt-3 text-xs">
+                    <span class="text-terminal-textDim">目标：</span>
+                    <span class="text-gray-300">${escapeHtml(goalDescription || (isValueType ? `${currency}${targetPrice.toLocaleString()}` : '找到双赢方案'))}</span>
+                </div>
+
+                ${isValueType ? `
+                <div class="flex items-center gap-2 mt-2">
                     <div class="text-xs text-terminal-accent">${escapeHtml(currency)}${startPrice.toLocaleString()} → ${escapeHtml(currency)}${targetPrice.toLocaleString()}</div>
-                    <div class="text-xs text-gray-400">目标</div>
+                    <div class="text-xs text-gray-400">目标价</div>
                 </div>
-                <div class="flex items-center gap-4 mt-3">
+                <div class="flex items-center gap-4 mt-2">
                     <span class="text-xs text-terminal-textDim">BATNA:</span>
-                    <span class="text-xs font-semibold text-gray-300">${escapeHtml(currency)}${s.batna.toLocaleString()}</span>
+                    <span class="text-xs font-semibold text-gray-300">${escapeHtml(currency)}${(s.batna || 0).toLocaleString()}</span>
                 </div>
-                <div class="flex items-center gap-2 mt-3">
+                ` : ''}
+
+                <div class="flex items-center justify-between mt-3">
                     <span class="text-xs text-terminal-accent">${escapeHtml(opponentName)}</span>
+                    <span class="text-xs text-terminal-textDim">最多 ${maxRounds} 回合</span>
                 </div>
                 <div class="mt-4 pt-3 border-t border-slate-700 flex gap-2">
                     <button class="flex-1 bg-terminal-accent text-slate-950 px-3 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
@@ -834,23 +1054,67 @@ async function handleDeleteScenario(scenarioId, event) {
 // ========================================
 
 function renderNegotiationView(scenarioId = 'car_deal') {
-    const config = ScenarioConfig[scenarioId] || ScenarioConfig.car_deal;
+    const config = ScenarioConfig[scenarioId] || AppState.scenarios[scenarioId] || ScenarioConfig.car_deal;
     const opponentName = config.opponentName || config.opponent_name;
     const context = config.context;
-    const startingPrice = config.startingPrice || config.starting_price;
+    const startingPrice = config.startingPrice || config.starting_price || 0;
+    const scenarioType = config.scenario_type || config.scenarioType || 'value';
+    const goalDescription = config.goal_description || config.goalDescription || '';
+    const maxRounds = config.max_rounds || config.maxRounds || 20;
 
     Elements.opponentName.textContent = opponentName;
     Elements.scenarioContext.textContent = context;
 
+    // 重置谈判状态
+    AppState.negotiationStatus = 'ongoing';
+    AppState.statusReason = '';
+    AppState.maxRounds = maxRounds;
+
+    // 显示谈判目标
+    const goalHtml = goalDescription ? `
+        <div class="mt-2 pt-2 border-t border-slate-700">
+            <span class="text-terminal-accent font-semibold">你的目标：</span>
+            <span class="text-gray-200">${escapeHtml(goalDescription)}</span>
+        </div>
+    ` : '';
+
     // 清除聊天记录，保留上下文
     Elements.chatMessages.innerHTML = `
         <div class="message-enter bg-slate-850 border-l-4 border-terminal-accent p-3 rounded-r">
-            <p class="text-sm text-gray-300">${context}</p>
+            <p class="text-sm text-gray-300">${escapeHtml(context)}</p>
+            ${goalHtml}
+            <div class="mt-2 text-xs text-terminal-textDim">
+                场景类型：${scenarioType === 'value' ? '价值型谈判' : '利益型谈判'} |
+                最多 ${maxRounds} 回合
+            </div>
         </div>
     `;
 
-    // 更新进度条
-    updatePriceMeter(startingPrice);
+    // 更新进度条（仅价值型显示价格）
+    if (scenarioType === 'value' && startingPrice > 0) {
+        updatePriceMeter(startingPrice);
+        // 显示价格面板
+        const priceMeterPanel = document.querySelector('#currentPrice')?.closest('.bg-slate-900');
+        if (priceMeterPanel) priceMeterPanel.style.display = 'block';
+    } else {
+        // 隐藏价格面板或显示替代内容
+        const priceMeterPanel = document.querySelector('#currentPrice')?.closest('.bg-slate-900');
+        if (priceMeterPanel) {
+            priceMeterPanel.innerHTML = `
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-sm font-bold text-terminal-accent flex items-center gap-2">
+                        <span>[G]</span> 谈判目标
+                    </h2>
+                </div>
+                <div class="text-sm text-gray-300">${escapeHtml(goalDescription || '达成双方都满意的协议')}</div>
+                <div class="mt-3 text-xs text-terminal-textDim">
+                    <span class="text-terminal-accent">成功标准：</span>
+                    ${escapeHtml(config.success_criteria || config.successCriteria || '找到创造性的双赢解决方案')}
+                </div>
+            `;
+        }
+    }
+
     updateRelationshipThermometer(50);
     updateTurnCount(0);
 }
@@ -1177,18 +1441,13 @@ async function testApiConnection() {
 // ========================================
 
 async function performReset() {
-    const contextMessage = Elements.chatMessages.querySelector('.border-terminal-accent');
-    Elements.chatMessages.innerHTML = '';
+    const config = ScenarioConfig[AppState.scenario] || AppState.scenarios[AppState.scenario] || {};
+    const scenarioType = config.scenario_type || config.scenarioType || 'value';
+    const goalDescription = config.goal_description || config.goalDescription || '';
+    const maxRounds = config.max_rounds || config.maxRounds || 20;
 
-    if (contextMessage) {
-        Elements.chatMessages.appendChild(contextMessage.cloneNode(true));
-    } else {
-        const config = ScenarioConfig[AppState.scenario];
-        const contextDiv = document.createElement('div');
-        contextDiv.className = 'message-enter bg-slate-850 border-l-4 border-terminal-accent p-3 rounded-r';
-        contextDiv.innerHTML = `<p class="text-sm text-gray-300">${config.context}</p>`;
-        Elements.chatMessages.appendChild(contextDiv);
-    }
+    // 重新渲染视图
+    renderNegotiationView(AppState.scenario);
 
     // 清除分析日志
     Elements.analysisLog.innerHTML = `
@@ -1197,21 +1456,25 @@ async function performReset() {
         </div>
     `;
 
-    const state = {
-        current_price: ScenarioConfig[AppState.scenario].startingPrice,
-        relationship_score: 50,
-        scenario: AppState.scenario,
-        messages: []
-    };
+    const startingPrice = config.startingPrice || config.starting_price || 0;
 
-    updatePriceMeter(state.current_price);
-    updateRelationshipThermometer(state.relationship_score);
+    if (scenarioType === 'value' && startingPrice > 0) {
+        updatePriceMeter(startingPrice);
+    }
+    updateRelationshipThermometer(50);
     updateTurnCount(0);
     updateOpponentSkill(null);
 
-    // 重置对话历史
+    // 重置所有状态
     AppState.conversationHistory = [];
     AppState.messages = [];
+    AppState.currentPrice = startingPrice;
+    AppState.relationshipScore = 50;
+    AppState.turnCount = 0;
+    AppState.maxRounds = maxRounds;
+    AppState.negotiationStatus = 'ongoing';
+    AppState.statusReason = '';
+    AppState.opponentActiveSkill = null;
 
     Elements.userInput.disabled = false;
     Elements.userInput.focus();
@@ -1227,6 +1490,12 @@ Elements.chatForm.addEventListener('submit', async (e) => {
 
     const userInput = Elements.userInput.value.trim();
     if (!userInput || AppState.isTyping) return;
+
+    // 检查谈判是否已结束
+    if (AppState.negotiationStatus !== 'ongoing') {
+        showToast('谈判已结束，请查看分析报告或开始新的谈判', 'warning');
+        return;
+    }
 
     // 检查是否有 API Key
     if (!localStorage.getItem('dealDojo_apiKey') && !AppState.apiKey) {
@@ -1253,7 +1522,10 @@ Elements.chatForm.addEventListener('submit', async (e) => {
         addMessage(response.opponent_reply, false, response.analysis?.why_this_skill);
 
         // 更新状态
-        updatePriceMeter(response.new_price);
+        const config = ScenarioConfig[AppState.scenario] || AppState.scenarios[AppState.scenario] || {};
+        if (config.scenario_type !== 'non_value' && config.scenarioType !== 'non_value') {
+            updatePriceMeter(response.new_price);
+        }
         updateRelationshipThermometer(response.new_relationship_score);
         updateAnalysisLog(response.analysis);
         updateOpponentSkill(AppState.opponentActiveSkill);
@@ -1261,6 +1533,19 @@ Elements.chatForm.addEventListener('submit', async (e) => {
 
         // 保存消息到状态
         AppState.messages.push({ user: userInput, opponent: response.opponent_reply });
+
+        // 检查谈判状态
+        if (response.negotiation_status && response.negotiation_status !== 'ongoing') {
+            handleNegotiationEnd(response.negotiation_status, response.status_reason);
+            return;
+        }
+
+        // 检查回合数是否超限
+        const maxRounds = config.max_rounds || config.maxRounds || AppState.maxRounds || 20;
+        if (AppState.turnCount >= maxRounds) {
+            handleNegotiationEnd('timeout', '已达到最大回合数限制，谈判超时结束');
+            return;
+        }
 
         // 启用输入
         Elements.userInput.disabled = false;
@@ -1272,6 +1557,38 @@ Elements.chatForm.addEventListener('submit', async (e) => {
         showToast(error.message || '发送失败，请重试', 'error');
     }
 });
+
+/**
+ * 处理谈判结束
+ */
+function handleNegotiationEnd(status, reason) {
+    AppState.negotiationStatus = status;
+    AppState.statusReason = reason;
+
+    // 禁用输入
+    Elements.userInput.disabled = true;
+
+    // 显示结束消息
+    const statusText = status === 'success' ? '🎉 谈判成功！' :
+                       status === 'failed' ? '❌ 谈判失败' :
+                       '⏰ 谈判超时';
+
+    const endMessageDiv = document.createElement('div');
+    endMessageDiv.className = 'message-enter bg-slate-850 border-l-4 p-3 rounded-r mt-4 ' +
+        (status === 'success' ? 'border-terminal-accent' : 'border-terminal-danger');
+    endMessageDiv.innerHTML = `
+        <p class="text-lg font-bold ${status === 'success' ? 'text-terminal-accent' : 'text-terminal-danger'}">${statusText}</p>
+        <p class="text-sm text-gray-300 mt-2">${escapeHtml(reason)}</p>
+        <button onclick="showAnalysisView(); generateAnalysisReport();"
+                class="mt-3 bg-terminal-accent text-slate-950 px-4 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors">
+            查看分析报告
+        </button>
+    `;
+    Elements.chatMessages.appendChild(endMessageDiv);
+    scrollToBottom();
+
+    showToast(`${statusText} - ${reason}`, status === 'success' ? 'success' : 'error');
+}
 
 // 新建场景按钮
 Elements.newScenarioBtn.addEventListener('click', () => {

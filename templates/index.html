@@ -213,9 +213,15 @@
             <div class="mb-8">
                 <div class="flex items-center justify-between mb-4">
                     <h2 class="text-xl font-bold text-terminal-accent">选择谈判场景</h2>
-                    <button id="newScenarioBtn" class="bg-terminal-accent text-slate-950 px-4 py-2 rounded font-semibold hover:bg-terminal-accentDim transition-colors">
-                        + 新建场景
-                    </button>
+                    <div class="flex gap-2">
+                        <button id="randomScenarioBtn" class="bg-purple-600 text-white px-4 py-2 rounded font-semibold hover:bg-purple-700 transition-colors"
+                                onclick="generateRandomScenario()">
+                            🎲 AI 随机生成
+                        </button>
+                        <button id="newScenarioBtn" class="bg-terminal-accent text-slate-950 px-4 py-2 rounded font-semibold hover:bg-terminal-accentDim transition-colors">
+                            + 新建场景
+                        </button>
+                    </div>
                 </div>
             </div>
 
@@ -485,10 +491,10 @@
                 </button>
             </div>
 
-            <form id="scenarioForm" class="space-y-4">
+            <form id="scenarioForm" class="space-y-4 max-h-[60vh] overflow-y-auto pr-2">
                 <div>
                     <label class="block text-sm font-semibold text-gray-200 mb-2">
-                        场景名称
+                        场景名称 *
                     </label>
                     <input
                         type="text"
@@ -497,6 +503,22 @@
                         placeholder="例如：租房谈判"
                     >
                 </div>
+
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        场景类型 *
+                    </label>
+                    <select
+                        id="scenarioTypeInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        onchange="togglePriceFields(this.value)"
+                    >
+                        <option value="value">价值型谈判（涉及价格）</option>
+                        <option value="non_value">利益型谈判（非价格导向）</option>
+                    </select>
+                    <p class="text-xs text-terminal-textDim mt-1">价值型：如买卖谈判；利益型：如资源分配、合作方式等</p>
+                </div>
+
                 <div>
                     <label class="block text-sm font-semibold text-gray-200 mb-2">
                         场景描述
@@ -504,14 +526,15 @@
                     <textarea
                         id="scenarioDescriptionInput"
                         class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
-                        rows="3"
-                        placeholder="描述这个谈判场景的背景和目标..."
+                        rows="2"
+                        placeholder="简短描述这个谈判场景..."
                     ></textarea>
                 </div>
+
                 <div class="grid grid-cols-2 gap-4">
                     <div>
                         <label class="block text-sm font-semibold text-gray-200 mb-2">
-                            对手名称
+                            对手名称 *
                         </label>
                         <input
                             type="text"
@@ -520,6 +543,63 @@
                             placeholder="例如：张经理（房东）"
                         >
                     </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-200 mb-2">
+                            最大回合数
+                        </label>
+                        <input
+                            type="number"
+                            id="maxRoundsInput"
+                            class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                            placeholder="20"
+                            value="20"
+                            min="5"
+                            max="50"
+                        >
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        对手人设
+                    </label>
+                    <textarea
+                        id="opponentRoleInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        rows="2"
+                        placeholder="描述对手的性格和谈判风格..."
+                    ></textarea>
+                </div>
+
+                <!-- 谈判目标（新增） -->
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        谈判目标描述 *
+                    </label>
+                    <textarea
+                        id="goalDescriptionInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        rows="2"
+                        placeholder="例如：以合理的价格租到这套房子，同时获得一年的租期稳定性..."
+                    ></textarea>
+                    <p class="text-xs text-terminal-textDim mt-1">描述你在这次谈判中想要达成的目标</p>
+                </div>
+
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        成功标准
+                    </label>
+                    <textarea
+                        id="successCriteriaInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        rows="2"
+                        placeholder="例如：达成租房协议且月租不超过3000元..."
+                    ></textarea>
+                    <p class="text-xs text-terminal-textDim mt-1">AI 将根据此标准判断谈判是否成功</p>
+                </div>
+
+                <!-- 价值型谈判字段（可隐藏） -->
+                <div id="priceFieldsContainer" class="grid grid-cols-2 gap-4">
                     <div>
                         <label class="block text-sm font-semibold text-gray-200 mb-2">
                             货币符号
@@ -532,19 +612,6 @@
                             value="¥"
                         >
                     </div>
-                </div>
-                <div>
-                    <label class="block text-sm font-semibold text-gray-200 mb-2">
-                        对手人设
-                    </label>
-                    <textarea
-                        id="opponentRoleInput"
-                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
-                        rows="3"
-                        placeholder="描述对手的性格和谈判风格..."
-                    ></textarea>
-                </div>
-                <div class="grid grid-cols-3 gap-4">
                     <div>
                         <label class="block text-sm font-semibold text-gray-200 mb-2">
                             起始价格
@@ -569,7 +636,7 @@
                     </div>
                     <div>
                         <label class="block text-sm font-semibold text-gray-200 mb-2">
-                            BATNA
+                            BATNA（最佳替代方案）
                         </label>
                         <input
                             type="number"
@@ -579,15 +646,16 @@
                         >
                     </div>
                 </div>
+
                 <div>
                     <label class="block text-sm font-semibold text-gray-200 mb-2">
-                        场景背景
+                        场景背景 *
                     </label>
                     <textarea
                         id="scenarioContextInput"
                         class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
-                        rows="4"
-                        placeholder="描述这个谈判的背景情况..."
+                        rows="3"
+                        placeholder="描述这个谈判的背景情况，包括你的角色、当前处境等..."
                     ></textarea>
                 </div>
             </form>
