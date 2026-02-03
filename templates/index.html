@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>谈判道场 - 实时谈判模拟器</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+    tailwind.config = {
+        darkMode: 'class',
+        theme: {
+            extend: {
+                fontFamily: {
+                    mono: ['"SF Mono"', '"Monaco"', '"Inconsolata"', '"Fira Code"', '"Droid Sans Mono"', '"Source Code Pro"', 'monospace'],
+                },
+                colors: {
+                    slate: {
+                        850: '#1e293b',
+                        900: '#0f172a',
+                        950: '#020617',
+                    },
+                    terminal: {
+                        bg: '#0a0a0a',
+                        border: '#333',
+                        text: '#e5e5e5',
+                        textDim: '#737373',
+                        accent: '#22c55e',
+                        accentDim: '#15803d',
+                        danger: '#ef4444',
+                        warning: '#f59e0b',
+                    }
+                }
+            }
+        }
+    }
+</script>
+<style>
+/* Custom scrollbar */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+::-webkit-scrollbar-track {
+    background: #1a1a1a;
+}
+::-webkit-scrollbar-thumb {
+    background: #333;
+    border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+    background: #444;
+}
+
+/* Terminal cursor blink */
+.cursor-blink {
+    animation: blink 1s step-end infinite;
+}
+@keyframes blink {
+    0%, 50% { opacity: 1; }
+    51%, 100% { opacity: 0; }
+}
+
+/* Scan line effect */
+.scanlines::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: repeating-linear-gradient(
+        0deg,
+        rgba(0, 0, 0, 0.1),
+        rgba(0, 0, 0, 0.1),
+        transparent 1px,
+        transparent 1px,
+        transparent 2px
+    );
+    pointer-events: none;
+    z-index: 10;
+}
+
+/* Progress bar animations */
+.meter-fill {
+    transition: width 0.5s ease-out, background-color 0.5s ease-out;
+}
+
+/* Chat message animations */
+.message-enter {
+    animation: slideIn 0.3s ease-out;
+}
+@keyframes slideIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* Typing indicator */
+.typing-dot {
+    animation: typingBounce 1.4s infinite ease-in-out both;
+}
+.typing-dot:nth-child(1) { animation-delay: -0.32s; }
+.typing-dot:nth-child(2) { animation-delay: -0.16s; }
+
+@keyframes typingBounce {
+    0%, 80%, 100% { transform: scale(0.8); opacity: 0.5; }
+    40% { transform: scale(1); opacity: 1; }
+}
+
+/* Modal styles */
+.modal-overlay {
+    animation: fadeIn 0.2s ease-out;
+}
+@keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+.modal-content {
+    animation: scaleIn 0.2s ease-out;
+}
+@keyframes scaleIn {
+    from {
+        opacity: 0;
+        transform: scale(0.95);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+/* Toast notification */
+.toast {
+    animation: toastSlideIn 0.3s ease-out, toastFadeOut 0.3s ease-out 2.7s forwards;
+}
+@keyframes toastSlideIn {
+    from {
+        transform: translateY(-20px);
+        opacity: 0;
+    }
+    to {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+@keyframes toastFadeOut {
+    from { opacity: 1; }
+    to { opacity: 0; }
+}
+
+/* Card hover effects */
+.scenario-card {
+    transition: all 0.3s ease;
+}
+.scenario-card:hover {
+    transform: translateY(-4px);
+    border-color: #22c55e;
+}
+
+/* Analysis result animation */
+.fade-in {
+    animation: fadeIn 0.5s ease-out;
+}
+</style>
+</head>
+<body class="bg-terminal-bg text-terminal-text font-mono min-h-screen">
+    <!-- Toast Container -->
+    <div id="toastContainer" class="fixed top-4 right-4 z-50 flex flex-col gap-2"></div>
+
+    <!-- Header -->
+    <header class="border-b border-terminal-border bg-slate-950 px-6 py-4">
+        <div class="max-w-7xl mx-auto flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="w-8 h-8 bg-terminal-accent rounded flex items-center justify-center">
+                    <span class="text-slate-950 font-bold">道</span>
+                </div>
+                <div>
+                    <h1 class="text-lg font-bold tracking-tight">谈判道场</h1>
+                    <p class="text-xs text-terminal-textDim">实时谈判模拟器 v2.0</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-4">
+                <div class="flex items-center gap-2 text-sm">
+                    <span class="text-terminal-textDim">场景：</span>
+                    <select id="scenarioSelect" class="bg-slate-900 border border-terminal-border rounded px-3 py-1 text-xs focus:outline-none focus:border-terminal-accent">
+                        <option value="car_deal">二手车谈判</option>
+                        <option value="salary">薪资谈判</option>
+                    </select>
+                </div>
+                <button id="resetBtn" class="bg-slate-800 text-terminal-text border border-terminal-border px-4 py-1 rounded text-sm font-semibold hover:bg-slate-700 transition-colors">
+                    重置
+                </button>
+                <button id="settingsBtn" class="bg-slate-800 text-terminal-text border border-terminal-border px-3 py-1 rounded hover:bg-slate-700 transition-colors">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.568 9.0 6 12a3 0 11-6 0 12l6 0l12 12" />
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 0 11-6 0 12M6 18l6 0 9 0 6 12a3 0 11-6 0 12" />
+                    </svg>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="max-w-7xl mx-auto p-6" style="height: calc(100vh - 72px);">
+        <!-- SCENARIOS VIEW -->
+        <div id="scenariosView" class="w-full h-full">
+            <div class="mb-8">
+                <div class="flex items-center justify-between mb-4">
+                    <h2 class="text-xl font-bold text-terminal-accent">选择谈判场景</h2>
+                    <button id="newScenarioBtn" class="bg-terminal-accent text-slate-950 px-4 py-2 rounded font-semibold hover:bg-terminal-accentDim transition-colors">
+                        + 新建场景
+                    </button>
+                </div>
+            </div>
+
+            <!-- Scenario Grid -->
+            <div id="scenariosGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div class="text-center text-terminal-textDim py-12">
+                    加载场景中...
+                </div>
+            </div>
+
+            <!-- Skills Reference -->
+            <div class="mt-8 bg-slate-900 border border-slate-700 rounded-lg p-4">
+                <h3 class="text-terminal-accent font-semibold mb-3 flex items-center gap-2">
+                    <span>[$]</span> 技能参考库
+                </h3>
+                <div id="skillsReference" class="mt-4 text-sm text-terminal-textDim">
+                    <div class="text-xs text-terminal-textDim text-center py-4">
+                        加载技能库中...
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- NEGOTIATION VIEW -->
+        <div id="negotiationView" class="w-full h-full hidden">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 h-full">
+                <!-- LEFT COLUMN: Chat Interface -->
+                <div class="lg:col-span-2 flex flex-col bg-slate-900 border border-terminal-border rounded-lg overflow-hidden scanlines relative">
+                    <!-- Chat Header -->
+                    <div class="bg-slate-950 border-b border-terminal-border px-4 py-3 flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <div class="w-2 h-2 bg-terminal-accent rounded-full"></div>
+                            <span class="text-sm text-terminal-textDim" id="opponentName">王经理（车商）</span>
+                        </div>
+                        <div class="flex items-center gap-4">
+                            <span id="opponentActiveSkill" class="hidden text-terminal-accent bg-slate-800 px-2 py-1 rounded text-xs">正在使用: 无</span>
+                            <span class="text-xs text-terminal-textDim">回合：<span id="turnCount">0</span></span>
+                        </div>
+                    </div>
+
+                    <!-- Chat Messages -->
+                    <div id="chatMessages" class="flex-1 overflow-y-auto p-4 space-y-4">
+                        <!-- Initial Context Message -->
+                        <div class="message-enter bg-slate-850 border-l-4 border-terminal-accent p-3 rounded-r">
+                            <p class="text-sm text-gray-300" id="scenarioContext">
+                                你正在购买一辆2018年的本田思域，里程数8.5万公里。对方要价5,000元。
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Typing Indicator -->
+                    <div id="typingIndicator" class="px-4 py-2 hidden">
+                        <div class="flex items-center gap-2 text-terminal-textDim text-sm">
+                            <div class="flex gap-1">
+                                <span class="typing-dot w-2 h-2 bg-terminal-accent rounded-full"></span>
+                                <span class="typing-dot w-2 h-2 bg-terminal-accent rounded-full"></span>
+                                <span class="typing-dot w-2 h-2 bg-terminal-accent rounded-full"></span>
+                            </div>
+                            <span>对方正在输入...</span>
+                        </div>
+                    </div>
+
+                    <!-- Input Area -->
+                    <div class="bg-slate-950 border-t border-terminal-border p-4">
+                        <form id="chatForm" class="flex gap-3">
+                            <input
+                                type="text"
+                                id="userInput"
+                                class="flex-1 bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent transition-colors"
+                                placeholder="输入你的回应...（例如：'4500行吗？'）"
+                                autocomplete="off"
+                            >
+                            <button
+                                type="submit"
+                                id="sendBtn"
+                                class="bg-terminal-accent text-slate-950 px-6 py-3 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
+                            >
+                                发送
+                            </button>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- RIGHT COLUMN: HUD -->
+                <div class="flex flex-col gap-6 h-full">
+                    <!-- Deal Value Meter -->
+                    <div class="bg-slate-900 border border-terminal-border rounded-lg p-4">
+                        <div class="flex items-center justify-between mb-3">
+                            <h2 class="text-sm font-bold text-terminal-accent flex items-center gap-2">
+                                <span>[$]</span> 成交价格
+                            </h2>
+                            <span id="currentPrice" class="text-lg font-bold">¥5,000</span>
+                        </div>
+                        <div class="relative h-4 bg-slate-950 rounded overflow-hidden">
+                            <div id="priceBar" class="meter-fill h-full bg-terminal-accent" style="width: 100%"></div>
+                        </div>
+                        <div class="flex justify-between mt-2 text-xs text-terminal-textDim">
+                            <span id="batnaLabel">BATNA：¥5,500</span>
+                            <span id="targetLabel">目标：¥4,500</span>
+                        </div>
+                        <div class="mt-3">
+                            <span class="text-terminal-textDim">节省：</span>
+                            <span id="savingAmount" class="text-terminal-accent ml-1">¥0</span>
+                        </div>
+                    </div>
+
+                    <!-- Relationship Thermometer -->
+                    <div class="bg-slate-900 border border-terminal-border rounded-lg p-4">
+                        <div class="flex items-center justify-between mb-3">
+                            <h2 class="text-sm font-bold text-terminal-accent flex items-center gap-2">
+                                <span>[R]</span> 关系温度计
+                            </h2>
+                            <span id="relationshipScore" class="text-lg font-bold">50</span>
+                        </div>
+                        <div class="relative h-6 bg-gradient-to-r from-terminal-danger via-terminal-warning to-terminal-accent rounded overflow-hidden">
+                            <div class="absolute inset-0 bg-slate-950/50"></div>
+                            <div id="relationshipMarker" class="absolute w-1 h-full bg-white shadow-lg transition-all duration-500" style="left: 50%"></div>
+                        </div>
+                        <div class="flex justify-between mt-2 text-xs text-terminal-textDim">
+                            <span>敌对</span>
+                            <span>中性</span>
+                            <span>合作</span>
+                        </div>
+                        <div id="relationshipLabel" class="mt-3 text-xs text-center text-terminal-textDim">
+                            关系中性
+                        </div>
+                    </div>
+
+                    <!-- Analysis Log -->
+                    <div class="bg-slate-900 border border-terminal-border rounded-lg flex-1 flex flex-col overflow-hidden">
+                        <div class="text-terminal-accent font-semibold px-4 py-3 border-b border-terminal-border flex items-center justify-between">
+                            <span>[$]</span> 分析日志
+                        </div>
+                        <div id="analysisLog" class="flex-1 overflow-y-auto p-4 space-y-3">
+                            <div class="text-xs text-terminal-textDim text-center py-4">
+                                发送消息以获取分析...
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Skills Reference -->
+                    <div class="bg-slate-900 border border-terminal-border rounded-lg p-4 max-h-64 overflow-y-auto">
+                        <h3 class="text-terminal-accent font-semibold mb-3 flex items-center gap-2">
+                            <span>[$]</span> 技能参考库
+                        </h3>
+                        <div id="skillsReference2" class="mt-4 text-sm text-terminal-textDim">
+                            <div class="text-xs text-terminal-textDim text-center py-4">
+                                加载技能库中...
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- End Negotiation Button -->
+            <button id="endNegotiationBtn" class="fixed bottom-6 right-6 bg-terminal-accent text-slate-950 px-6 py-2 rounded-lg font-semibold hover:bg-terminal-accentDim transition-colors shadow-lg z-20">
+                结束谈判并分析
+            </button>
+        </div>
+
+        <!-- ANALYSIS VIEW -->
+        <div id="analysisView" class="w-full h-full hidden">
+            <div class="bg-slate-900 border border-terminal-border rounded-lg p-6">
+                <div class="flex items-center justify-between mb-6">
+                    <h2 class="text-xl font-bold text-terminal-accent">谈判分析报告</h2>
+                    <button id="backToScenariosBtn" class="text-terminal-textDim hover:text-terminal-accent transition-colors">
+                        &larr; 返回场景选择
+                    </button>
+                </div>
+
+                <div id="analysisResult" class="fade-in">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                        <!-- Result Card -->
+                        <div class="bg-slate-850 border border-slate-700 rounded-lg p-4">
+                            <h3 class="text-terminal-accent font-semibold mb-3">谈判结果</h3>
+                            <div class="text-sm text-gray-300 mt-1">
+                                <span class="result-icon">✓</span>
+                                <span class="result-text">成功达成目标</span>
+                                <span class="result-detail">差距: ¥500</span>
+                            </div>
+                        </div>
+
+                        <!-- Price Card -->
+                        <div class="bg-slate-850 border border-slate-700 rounded-lg p-4">
+                            <div class="text-terminal-textDim text-xs mb-2">最终价格</div>
+                            <div class="text-2xl font-bold text-gray-300">¥5,000</div>
+                            <div class="text-xs text-gray-400 mt-1">
+                                目标: ¥4,500
+                                差距: +¥500
+                            </div>
+                        </div>
+
+                        <!-- BATNA Card -->
+                        <div class="bg-slate-850 border-slate-700 rounded-lg p-4">
+                            <div class="text-terminal-textDim text-xs mb-2">BATNA</div>
+                            <div class="text-xl font-bold text-green-600">¥5,500</div>
+                            <div class="text-xs text-green-600 mt-1">达成</div>
+                        </div>
+
+                        <!-- Relationship Card -->
+                        <div class="bg-slate-850 border border-slate-700 rounded-lg p-4">
+                            <div class="text-terminal-textDim text-xs mb-2">关系分数</div>
+                            <div class="text-2xl font-bold text-terminal-accent">50</div>
+                            <div class="text-xs text-gray-400 mt-1">关系融洽</div>
+                            <div class="text-xs text-terminal-textDim">回合数: 5</div>
+                        </div>
+
+                        <!-- Strengths -->
+                        <div class="bg-slate-850 border-slate-700 rounded-lg p-4">
+                            <h3 class="text-terminal-accent font-semibold mb-3 text-green-600 flex items-center gap-2">
+                                <span class="text-2xl">✓</span> 优势
+                            </h3>
+                            <div id="analysisStrengths" class="space-y-2 text-sm">
+                                <div class="flex items-start gap-2 text-green-600">
+                                    <span class="mr-2">✓</span>
+                                    建立了良好的关系氛围
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Weaknesses -->
+                        <div class="bg-slate-850 border-slate-700 rounded-lg p-4">
+                            <h3 class="text-terminal-accent font-semibold mb-3 text-red-800 flex items-center gap-2">
+                                <span class="text-2xl">!</span> 待改进
+                            </h3>
+                            <div id="analysisWeaknesses" class="space-y-2 text-sm">
+                                <div class="flex items-start gap-2 text-red-800">
+                                    <span class="mr-2">!</span>
+                                    谈判回合数较少
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Recommendations -->
+                        <div class="bg-slate-850 border-slate-700 rounded-lg p-4 flex-1">
+                            <h3 class="text-terminal-accent font-semibold mb-3">改进建议</h3>
+                            <div id="analysisRecommendations" class="space-y-2 text-sm text-gray-300">
+                                <div class="flex items-start gap-2">
+                                    <span class="text-terminal-accent">→</span>
+                                    <span class="text-gray-300">尝试更多回合的谈判</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Skills Used -->
+                        <div class="bg-slate-850 border-slate-700 rounded-lg p-4">
+                            <h3 class="text-terminal-accent font-semibold mb-3">使用的技巧</h3>
+                            <div id="analysisSkillsUsed" class="mt-4 flex flex-wrap gap-2">
+                                <span class="bg-blue-400 text-terminal-accent px-2 py-1 rounded text-xs">大吃一惊</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Scenario Create Modal -->
+    <div id="scenarioModal" class="fixed inset-0 bg-black/70 hidden items-center justify-center z-40 modal-overlay">
+        <div class="bg-slate-900 border border-terminal-border rounded-lg w-full max-w-md mx-4 p-6 modal-content">
+            <div class="border-b border-terminal-border px-6 py-4 flex items-center justify-between -mx-6 -mt-6 mb-4">
+                <h2 class="text-lg font-bold text-terminal-accent">新建谈判场景</h2>
+                <button id="closeScenarioBtn" class="text-gray-400 hover:text-white transition-colors">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                </button>
+            </div>
+
+            <form id="scenarioForm" class="space-y-4">
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        场景名称
+                    </label>
+                    <input
+                        type="text"
+                        id="scenarioNameInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        placeholder="例如：租房谈判"
+                    >
+                </div>
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        场景描述
+                    </label>
+                    <textarea
+                        id="scenarioDescriptionInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        rows="3"
+                        placeholder="描述这个谈判场景的背景和目标..."
+                    ></textarea>
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-200 mb-2">
+                            对手名称
+                        </label>
+                        <input
+                            type="text"
+                            id="opponentNameInput"
+                            class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                            placeholder="例如：张经理（房东）"
+                        >
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-200 mb-2">
+                            货币符号
+                        </label>
+                        <input
+                            type="text"
+                            id="currencyInput"
+                            class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                            placeholder="¥"
+                            value="¥"
+                        >
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        对手人设
+                    </label>
+                    <textarea
+                        id="opponentRoleInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        rows="3"
+                        placeholder="描述对手的性格和谈判风格..."
+                    ></textarea>
+                </div>
+                <div class="grid grid-cols-3 gap-4">
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-200 mb-2">
+                            起始价格
+                        </label>
+                        <input
+                            type="number"
+                            id="startingPriceInput"
+                            class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                            placeholder="5000"
+                        >
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-200 mb-2">
+                            目标价格
+                        </label>
+                        <input
+                            type="number"
+                            id="targetPriceInput"
+                            class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                            placeholder="4500"
+                        >
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-200 mb-2">
+                            BATNA
+                        </label>
+                        <input
+                            type="number"
+                            id="batnaInput"
+                            class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                            placeholder="5500"
+                        >
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        场景背景
+                    </label>
+                    <textarea
+                        id="scenarioContextInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        rows="4"
+                        placeholder="描述这个谈判的背景情况..."
+                    ></textarea>
+                </div>
+            </form>
+
+            <div class="flex justify-end gap-3 mt-6">
+                <button
+                    type="button"
+                    id="cancelScenarioBtn"
+                    class="bg-slate-700 text-slate-300 border border-slate-600 px-6 py-2 rounded text-sm font-semibold hover:bg-slate-600 transition-colors"
+                >
+                    取消
+                </button>
+                <button
+                    type="button"
+                    id="saveScenarioBtn"
+                    class="bg-terminal-accent text-slate-950 px-6 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
+                >
+                    保存场景
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settingsModal" class="fixed inset-0 bg-black/70 hidden items-center justify-center z-40 modal-overlay">
+        <div class="bg-slate-900 border border-terminal-border rounded-lg w-full max-w-md mx-4 p-6 modal-content">
+            <div class="border-b border-terminal-border px-6 py-4 flex items-center justify-between -mx-6 -mt-6 mb-4">
+                <h2 class="text-lg font-bold text-terminal-accent">设置</h2>
+                <button id="closeSettingsBtn" class="text-gray-400 hover:text-white transition-colors">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                </button>
+            </div>
+
+            <div class="space-y-6">
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        OpenRouter API Key
+                    </label>
+                    <input
+                        type="password"
+                        id="apiKeyInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        placeholder="sk-or-..."
+                    >
+                </div>
+                <div>
+                    <label class="block text-sm font-semibold text-gray-200 mb-2">
+                        模型名称
+                    </label>
+                    <input
+                        type="text"
+                        id="modelNameInput"
+                        class="w-full bg-slate-800 border border-slate-700 rounded px-4 py-3 text-sm focus:outline-none focus:border-terminal-accent"
+                        value="google/gemini-2.0-flash-001"
+                    >
+                    <p class="text-xs text-terminal-textDim mt-2">
+                        例如：google/gemini-2.0-flash-001 或 meta-llama/llama-3.1-70b-instruct
+                    </p>
+                </div>
+                <div class="flex gap-3 mt-6">
+                    <button
+                        type="button"
+                        id="testApiBtn"
+                        class="flex-1 bg-slate-700 text-slate-300 border border-slate-600 px-4 py-2 rounded text-sm font-semibold hover:bg-slate-600 transition-colors"
+                    >
+                        测试连接
+                    </button>
+                    <button
+                        type="button"
+                        id="saveSettingsBtn"
+                        class="flex-1 bg-terminal-accent text-slate-950 border border-terminal-accent px-4 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
+                    >
+                        保存
+                    </button>
+                </div>
+                <div class="text-xs text-terminal-textDim mt-2">
+                    Key 存储在浏览器本地，刷新页面后保持有效。
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

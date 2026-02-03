@@ -1,0 +1,73 @@
+{
+  "generated_at": "2026-01-30 14:40:45",
+  "source_skus_dir": "/Users/xumingyu/pdf2skill_pencil/MinerU_markdown_哈佛经典谈判术（在谈判中创造价值，在谈判中扭转乾坤，助你在谈判中百战百胜） (迪帕克·马尔霍特拉  马克斯·巴泽曼) (Z-Library)_20260130134719_2017112364508405760_output/full_chunks_skus",
+  "total_skus": 38,
+  "total_skills": 7,
+  "skills": [
+    {
+      "name": "negotiation-cognitive-biases-and-ethics",
+      "source_sku_uuids": [
+        "fbc9ebc8-1bad-4d41-a1c2-0a94836cb240",
+        "58355207-b85c-4253-83d9-e251775cf9ef",
+        "e789da96-ac74-4ed7-b047-950cdfd71a2d"
+      ],
+      "has_references": true
+    },
+    {
+      "name": "disadvantaged-negotiation-strategies",
+      "source_sku_uuids": [
+        "5301a940-8780-4cc5-940e-a93576d22b06",
+        "c521bd13-849b-428c-ae6d-05632112a64a",
+        "fe91cd79-713c-48d8-a868-0f7825b71044",
+        "a4017b64-d55c-43d0-9cbd-c7168e34fd0b"
+      ],
+      "has_references": true
+    },
+    {
+      "name": "diagnosing-negotiation-issues",
+      "source_sku_uuids": [
+        "7c000ac1-dd74-4cdd-9d7f-1fd2972e6bca",
+        "7fc88832-abf6-435a-8a6d-bbb1cfc390d8"
+      ],
+      "has_references": true
+    },
+    {
+      "name": "managing-emotions-and-threats",
+      "source_sku_uuids": [
+        "61218ec5-89f8-4a13-94aa-d566b4f5adef",
+        "15324668-a3d0-408e-a523-ead82ae388ac",
+        "4ec46f04-2dbe-4110-956a-c3784e1c6cac",
+        "3084a10f-d11d-4fea-8449-e6cc60e1a5d2",
+        "c6eef60b-5ac5-4119-8a4b-0d89de53fd9a",
+        "c9d05b3d-1955-4539-a091-70cb9b146f0d"
+      ],
+      "has_references": true
+    },
+    {
+      "name": "negotiation-fundamentals-and-psychology",
+      "source_sku_uuids": [
+        "8d50e070-dfee-4f2d-9973-6718f042b170",
+        "8a363036-64f5-489b-a575-58dee875f17d",
+        "0da359f0-0453-4a70-a563-7a7b8ceb930a"
+      ],
+      "has_references": false
+    },
+    {
+      "name": "evidence-based-learning-strategy",
+      "source_sku_uuids": [
+        "4a14a0c2-d268-4907-a82c-f45e04a4f286",
+        "3790751b-5c03-4cc9-91cd-0da53ff74fbf",
+        "fecc222b-6055-4dd9-a0c3-ea2e11a41252"
+      ],
+      "has_references": false
+    },
+    {
+      "name": "negotiation-decision-and-improvement",
+      "source_sku_uuids": [
+        "6609a935-4e7e-49ee-ab94-b89d59e22631",
+        "de236d54-cb5e-4f6b-9f25-448abd6e9592"
+      ],
+      "has_references": false
+    }
+  ]
+}
