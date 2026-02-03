@@ -701,61 +701,667 @@ async function generateAnalysisReport() {
     const config = ScenarioConfig[AppState.scenario] || AppState.scenarios[AppState.scenario];
     if (!config) return;
 
-    const analysis = {
-        result: AppState.currentPrice <= config.targetPrice ? '成功' : '未达成目标',
-        result_color: AppState.currentPrice <= config.targetPrice ? 'green' : 'red',
-        result_description: AppState.currentPrice <= config.targetPrice
-            ? '恭喜！你成功达成了谈判目标。'
-            : '虽然没有达成目标价格，但你获得了宝贵的经验。',
-        final_price: AppState.currentPrice,
-        target_price: config.targetPrice || config.target_price,
-        batna: config.batna,
-        price_difference: Math.abs(AppState.currentPrice - (config.targetPrice || config.target_price)),
-        relationship_score: AppState.relationshipScore,
-        turn_count: AppState.turnCount,
-        strengths: [],
-        weaknesses: [],
-        recommendations: [],
-        skills_used: []
+    const scenarioType = config.scenario_type || config.scenarioType || 'value';
+    const isValueType = scenarioType === 'value';
+    const startingPrice = config.startingPrice || config.starting_price || 0;
+    const targetPrice = config.targetPrice || config.target_price || 0;
+    const goalDescription = config.goal_description || config.goalDescription || '';
+    const successCriteria = config.success_criteria || config.successCriteria || '';
+    const currency = config.currency || '¥';
+
+    // 显示加载状态
+    Elements.analysisResult.innerHTML = `
+        <div class="flex items-center justify-center p-8">
+            <div class="animate-pulse text-terminal-accent">
+                <div class="text-center">
+                    <div class="text-2xl mb-2">🔍</div>
+                    <div>AI 正在根据哈佛谈判术分析您的谈判表现...</div>
+                </div>
+            </div>
+        </div>
+    `;
+    Elements.analysisStrengths.innerHTML = '<div class="text-sm text-terminal-textDim animate-pulse">分析中...</div>';
+    Elements.analysisWeaknesses.innerHTML = '<div class="text-sm text-terminal-textDim animate-pulse">分析中...</div>';
+    Elements.analysisRecommendations.innerHTML = '<div class="text-sm text-terminal-textDim animate-pulse">分析中...</div>';
+    Elements.analysisSkillsUsed.innerHTML = '<div class="text-sm text-terminal-textDim animate-pulse">分析中...</div>';
+
+    // 准备完整对话历史
+    const conversationData = AppState.conversationHistory.map((msg, idx) => {
+        if (msg.role === 'user') {
+            return { role: '用户', round: Math.floor(idx/2) + 1, content: msg.content };
+        } else {
+            try {
+                const parsed = JSON.parse(msg.content);
+                return {
+                    role: '对手',
+                    round: Math.floor(idx/2) + 1,
+                    content: parsed.reply_text || parsed.opponent_message || msg.content,
+                    price: parsed.deal_price_counter,
+                    mood_change: parsed.mood_score_change
+                };
+            } catch {
+                return { role: '对手', round: Math.floor(idx/2) + 1, content: msg.content };
+            }
+        }
+    });
+
+    // 构建简洁的对话文本
+    const conversationText = conversationData.map(d =>
+        `【第${d.round}轮-${d.role}】${d.content}${d.price ? ` (报价: ${currency}${d.price})` : ''}`
+    ).join('\n\n');
+
+    // 直接构建完整的分析数据包，交给 AI 分析
+    const analysisPrompt = `你是一位资深谈判教练，精通《哈佛谈判术》(Getting to Yes) 的核心原则。请基于以下完整数据，对这次谈判进行专业分析。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📋 【场景信息】
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+场景名称：${config.name || '谈判场景'}
+场景类型：${isValueType ? '💰 价值型谈判（以价格/数字为目标）' : '🤝 利益型谈判（以达成共识为目标）'}
+场景背景：${config.context || '无'}
+对手信息：${config.opponentName || config.opponent_name || '对手'} - ${config.opponentRole || config.opponent_role || ''}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+🎯 【谈判目标与结果】
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${isValueType ? `
+用户角色：${targetPrice < startingPrice ? '买家（希望压低价格）' : '卖家（希望提高价格）'}
+起始价格：${currency}${startingPrice.toLocaleString()}
+目标价格：${currency}${targetPrice.toLocaleString()}
+BATNA（最佳替代方案）：${currency}${(config.batna || 0).toLocaleString()}
+最终价格：${currency}${AppState.currentPrice.toLocaleString()}
+目标描述：${goalDescription || '达成目标价格'}
+` : `
+谈判目标：${goalDescription || '达成双方都满意的协议'}
+成功标准：${successCriteria || '找到创造性的双赢解决方案'}
+`}
+谈判状态：${AppState.negotiationStatus === 'success' ? '✅ 达成协议' : AppState.negotiationStatus === 'failed' ? '❌ 谈判破裂' : AppState.negotiationStatus === 'ongoing' ? '⏳ 进行中' : '⏰ 超时'}
+结束原因：${AppState.statusReason || '未说明'}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📊 【谈判数据】
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+关系分数：${AppState.relationshipScore}/100
+谈判回合：${AppState.turnCount} 轮
+最大回合：${AppState.maxRounds || 20} 轮
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+💬 【完整对话记录】
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+${conversationText || '（无对话记录）'}
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📚 【分析要求 - 基于哈佛谈判术】
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+请根据以上数据，结合哈佛谈判术的四大原则进行分析：
+1. 把人和问题分开 - 用户是否对事不对人？是否控制了情绪？
+2. 关注利益而非立场 - 用户是否探索了对方的真正需求？是否只坚持自己的立场？
+3. 创造双赢选项 - 用户是否尝试扩大蛋糕？是否提出创造性方案？
+4. 坚持客观标准 - 用户是否使用市场价、行业惯例等客观依据？
+
+同时评估：
+- BATNA运用：用户是否提及或利用了自己的替代方案？
+- 谈判技巧：检测用户使用了哪些谈判技巧
+- 关键转折点：谈判中的重要时刻
+
+请严格以JSON格式返回分析结果：
+{
+    "is_success": true或false,
+    "result_summary": "一句话总结谈判结果",
+    "overall_score": 0-100的综合评分,
+    "harvard_principles": {
+        "separate_people_problem": {
+            "score": 0-100,
+            "comment": "具体评价"
+        },
+        "focus_on_interests": {
+            "score": 0-100,
+            "comment": "具体评价"
+        },
+        "create_options": {
+            "score": 0-100,
+            "comment": "具体评价"
+        },
+        "use_objective_criteria": {
+            "score": 0-100,
+            "comment": "具体评价"
+        },
+        "batna_usage": {
+            "score": 0-100,
+            "comment": "具体评价"
+        }
+    },
+    "strengths": ["做得好的点1", "做得好的点2"],
+    "weaknesses": ["需要改进的点1", "需要改进的点2"],
+    "recommendations": ["具体建议1", "具体建议2", "具体建议3"],
+    "skills_detected": ["使用的技巧1", "使用的技巧2"],
+    "key_moments": ["关键时刻分析1", "关键时刻分析2"],
+    "relationship_comment": "对谈判关系的评价"
+}`;
+
+    try {
+        const apiKey = localStorage.getItem('dealDojo_apiKey') || AppState.apiKey;
+        const modelName = localStorage.getItem('dealDojo_modelName') || AppState.modelName;
+
+        if (!apiKey) {
+            throw new Error('请先在设置中配置 API Key');
+        }
+
+        const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${apiKey}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': window.location.origin,
+                'X-Title': 'Deal Dojo Negotiation Trainer'
+            },
+            body: JSON.stringify({
+                model: modelName,
+                messages: [
+                    { role: 'system', content: '你是专业的谈判教练，精通哈佛谈判术。请仔细分析对话内容，给出客观、专业的评价。必须返回有效的JSON格式。' },
+                    { role: 'user', content: analysisPrompt }
+                ],
+                temperature: 0.7,
+                max_tokens: 2500,
+                response_format: { type: 'json_object' }
+            })
+        });
+
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error?.message || `API 错误: ${response.status}`);
+        }
+
+        const data = await response.json();
+        const content = data.choices[0].message.content;
+        const cleanedContent = content.replace(/```json\n?|\n?```/g, '').trim();
+        const aiAnalysis = JSON.parse(cleanedContent);
+
+        // 直接使用 AI 的分析结果
+        const analysis = {
+            is_success: aiAnalysis.is_success,
+            result_summary: aiAnalysis.result_summary || '分析完成',
+            overall_score: aiAnalysis.overall_score || 50,
+            harvard_principles: aiAnalysis.harvard_principles || null,
+            strengths: aiAnalysis.strengths || [],
+            weaknesses: aiAnalysis.weaknesses || [],
+            recommendations: aiAnalysis.recommendations || [],
+            skills_detected: aiAnalysis.skills_detected || [],
+            key_moments: aiAnalysis.key_moments || [],
+            relationship_comment: aiAnalysis.relationship_comment || '',
+            // 原始数据供展示
+            final_price: AppState.currentPrice,
+            target_price: targetPrice,
+            starting_price: startingPrice,
+            batna: config.batna || 0,
+            relationship_score: AppState.relationshipScore,
+            turn_count: AppState.turnCount,
+            is_value_type: isValueType,
+            currency: currency,
+            goal_description: goalDescription,
+            success_criteria: successCriteria,
+            negotiation_status: AppState.negotiationStatus,
+            status_reason: AppState.statusReason
+        };
+
+        renderAnalysisReportNew(analysis);
+
+    } catch (error) {
+        console.error('AI 分析失败:', error);
+        showToast(`AI 分析失败: ${error.message}`, 'error');
+
+        // 回退到基础分析
+        const fallbackAnalysis = {
+            is_success: AppState.negotiationStatus === 'success',
+            result_summary: '（AI分析不可用，显示基础数据）',
+            overall_score: AppState.relationshipScore,
+            harvard_principles: null,
+            strengths: AppState.relationshipScore >= 60 ? ['保持了良好的谈判关系'] : [],
+            weaknesses: AppState.relationshipScore < 40 ? ['关系紧张'] : [],
+            recommendations: ['请配置 API Key 以获取 AI 深度分析'],
+            skills_detected: [],
+            key_moments: [],
+            relationship_comment: '',
+            final_price: AppState.currentPrice,
+            target_price: targetPrice,
+            starting_price: startingPrice,
+            batna: config.batna || 0,
+            relationship_score: AppState.relationshipScore,
+            turn_count: AppState.turnCount,
+            is_value_type: isValueType,
+            currency: currency,
+            goal_description: goalDescription,
+            success_criteria: successCriteria,
+            negotiation_status: AppState.negotiationStatus,
+            status_reason: AppState.statusReason
+        };
+        renderAnalysisReportNew(fallbackAnalysis);
+    }
+}
+
+/**
+ * 新版分析报告渲染 - 完全基于 AI 分析结果
+ */
+function renderAnalysisReportNew(analysis) {
+    const {
+        is_success, result_summary, overall_score, harvard_principles,
+        strengths, weaknesses, recommendations, skills_detected, key_moments,
+        relationship_comment, final_price, target_price, starting_price, batna,
+        relationship_score, turn_count, is_value_type, currency,
+        goal_description, success_criteria, negotiation_status, status_reason
+    } = analysis;
+
+    // 结果状态样式
+    const isSuccess = is_success || negotiation_status === 'success';
+    const resultClass = isSuccess ? 'bg-green-900/50 border-green-500' : 'bg-red-900/50 border-red-500';
+    const resultIcon = isSuccess ? '✅' : '❌';
+    const resultText = isSuccess ? '谈判成功' : '未达成目标';
+
+    // 评分颜色
+    const getScoreColor = (score) => {
+        if (score >= 80) return 'text-green-400';
+        if (score >= 60) return 'text-yellow-400';
+        if (score >= 40) return 'text-orange-400';
+        return 'text-red-400';
     };
 
-    // 分析优势
-    if (AppState.relationshipScore >= 60) {
-        analysis.strengths.push('保持了良好的谈判关系');
-    }
-    if (AppState.turnCount >= 3) {
-        analysis.strengths.push('进行了充分的回合讨论');
-    }
-    if (AppState.currentPrice <= config.batna) {
-        analysis.strengths.push('价格优于 BATNA');
+    const getScoreLabel = (score) => {
+        if (score >= 90) return '优秀';
+        if (score >= 80) return '良好';
+        if (score >= 70) return '中等';
+        if (score >= 60) return '及格';
+        if (score >= 40) return '需改进';
+        return '较差';
+    };
+
+    // 构建主结果区域
+    let html = `
+        <!-- 结果概览 -->
+        <div class="mb-6">
+            <div class="flex items-center gap-4 p-4 ${resultClass} border rounded-lg">
+                <span class="text-4xl">${resultIcon}</span>
+                <div class="flex-1">
+                    <div class="text-xl font-bold text-white">${resultText}</div>
+                    <div class="text-sm text-gray-300 mt-1">${escapeHtml(result_summary)}</div>
+                    ${status_reason ? `<div class="text-xs text-gray-400 mt-1">原因：${escapeHtml(status_reason)}</div>` : ''}
+                </div>
+                <div class="text-center">
+                    <div class="text-4xl font-bold ${getScoreColor(overall_score)}">${overall_score}</div>
+                    <div class="text-xs text-terminal-textDim">${getScoreLabel(overall_score)}</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 数据指标 -->
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+    `;
+
+    if (is_value_type) {
+        const isBuyer = target_price < starting_price;
+        const priceSuccess = isBuyer ? (final_price <= target_price) : (final_price >= target_price);
+        html += `
+            <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                <div class="text-terminal-textDim text-xs mb-1">最终价格</div>
+                <div class="text-xl font-bold ${priceSuccess ? 'text-green-400' : 'text-red-400'}">${currency}${final_price.toLocaleString()}</div>
+                <div class="text-xs text-gray-500">目标: ${currency}${target_price.toLocaleString()}</div>
+            </div>
+            <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                <div class="text-terminal-textDim text-xs mb-1">起始价格</div>
+                <div class="text-lg font-bold text-gray-300">${currency}${starting_price.toLocaleString()}</div>
+                <div class="text-xs text-gray-500">BATNA: ${currency}${batna.toLocaleString()}</div>
+            </div>
+        `;
+    } else {
+        html += `
+            <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 col-span-2">
+                <div class="text-terminal-textDim text-xs mb-1">谈判目标</div>
+                <div class="text-sm text-gray-300">${escapeHtml(goal_description || '达成共识')}</div>
+                <div class="text-xs text-gray-500 mt-1">成功标准: ${escapeHtml(success_criteria || '双赢方案')}</div>
+            </div>
+        `;
     }
 
-    // 分析弱点
-    if (AppState.relationshipScore < 40) {
-        analysis.weaknesses.push('关系紧张，可能影响长期合作');
+    html += `
+            <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                <div class="text-terminal-textDim text-xs mb-1">关系分数</div>
+                <div class="text-xl font-bold ${getScoreColor(relationship_score)}">${relationship_score}</div>
+                <div class="text-xs text-gray-500">${relationship_score >= 60 ? '关系良好' : relationship_score >= 40 ? '关系一般' : '关系紧张'}</div>
+            </div>
+            <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                <div class="text-terminal-textDim text-xs mb-1">谈判回合</div>
+                <div class="text-xl font-bold text-gray-300">${turn_count}</div>
+                <div class="text-xs text-gray-500">轮对话</div>
+            </div>
+        </div>
+    `;
+
+    // 哈佛谈判术评估
+    if (harvard_principles) {
+        html += `
+        <div class="mb-6 bg-slate-900 border border-slate-700 rounded-lg p-4">
+            <h3 class="text-terminal-accent font-bold mb-4 flex items-center gap-2">
+                <span>📚</span> 哈佛谈判术评估
+            </h3>
+            <div class="space-y-4">
+        `;
+
+        const principles = [
+            { key: 'separate_people_problem', name: '把人和问题分开', icon: '👤' },
+            { key: 'focus_on_interests', name: '关注利益而非立场', icon: '🎯' },
+            { key: 'create_options', name: '创造双赢选项', icon: '💡' },
+            { key: 'use_objective_criteria', name: '坚持客观标准', icon: '📊' },
+            { key: 'batna_usage', name: 'BATNA 运用', icon: '🔄' }
+        ];
+
+        for (const p of principles) {
+            const data = harvard_principles[p.key];
+            if (data) {
+                const score = data.score || 0;
+                html += `
+                <div class="flex items-start gap-3">
+                    <span class="text-lg">${p.icon}</span>
+                    <div class="flex-1">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="text-sm font-medium text-gray-200">${p.name}</span>
+                            <span class="text-sm font-bold ${getScoreColor(score)}">${score}分</span>
+                        </div>
+                        <div class="w-full bg-slate-700 rounded-full h-2 mb-2">
+                            <div class="h-2 rounded-full ${score >= 70 ? 'bg-green-500' : score >= 50 ? 'bg-yellow-500' : 'bg-red-500'}" style="width: ${score}%"></div>
+                        </div>
+                        <p class="text-xs text-gray-400">${escapeHtml(data.comment || '')}</p>
+                    </div>
+                </div>
+                `;
+            }
+        }
+
+        html += `
+            </div>
+        </div>
+        `;
     }
-    if (AppState.turnCount < 3) {
-        analysis.weaknesses.push('谈判回合较少，可能错过更好的条件');
+
+    // 关键时刻分析
+    if (key_moments && key_moments.length > 0) {
+        html += `
+        <div class="mb-6 bg-slate-900 border border-slate-700 rounded-lg p-4">
+            <h3 class="text-terminal-accent font-bold mb-3 flex items-center gap-2">
+                <span>⚡</span> 关键时刻分析
+            </h3>
+            <div class="space-y-2">
+                ${key_moments.map(m => `
+                    <div class="flex items-start gap-2 text-sm">
+                        <span class="text-yellow-400 mt-0.5">→</span>
+                        <span class="text-gray-300">${escapeHtml(m)}</span>
+                    </div>
+                `).join('')}
+            </div>
+        </div>
+        `;
     }
-    if (AppState.currentPrice > config.batna) {
-        analysis.weaknesses.push('未能达到最佳替代方案的水平');
+
+    // 关系评价
+    if (relationship_comment) {
+        html += `
+        <div class="mb-6 bg-slate-900 border border-slate-700 rounded-lg p-4">
+            <h3 class="text-terminal-accent font-bold mb-2 flex items-center gap-2">
+                <span>🤝</span> 关系评估
+            </h3>
+            <p class="text-sm text-gray-300">${escapeHtml(relationship_comment)}</p>
+        </div>
+        `;
+    }
+
+    Elements.analysisResult.innerHTML = html;
+
+    // 优势
+    if (strengths && strengths.length > 0) {
+        Elements.analysisStrengths.innerHTML = strengths.map(s =>
+            `<div class="flex items-start gap-2 text-sm mb-2">
+                <span class="text-green-400 mt-0.5">✓</span>
+                <span class="text-gray-300">${escapeHtml(s)}</span>
+            </div>`
+        ).join('');
+    } else {
+        Elements.analysisStrengths.innerHTML = '<div class="text-sm text-terminal-textDim">暂无</div>';
+    }
+
+    // 问题
+    if (weaknesses && weaknesses.length > 0) {
+        Elements.analysisWeaknesses.innerHTML = weaknesses.map(s =>
+            `<div class="flex items-start gap-2 text-sm mb-2">
+                <span class="text-red-400 mt-0.5">!</span>
+                <span class="text-gray-300">${escapeHtml(s)}</span>
+            </div>`
+        ).join('');
+    } else {
+        Elements.analysisWeaknesses.innerHTML = '<div class="text-sm text-terminal-textDim">暂无</div>';
     }
 
     // 建议
-    if (AppState.turnCount < 3) {
-        analysis.recommendations.push('尝试更多回合的谈判，不要急于达成协议');
-    }
-    if (AppState.relationshipScore < 60) {
-        analysis.recommendations.push('注意维护谈判关系，使用更温和的语气');
-    }
-    analysis.recommendations.push('学习并实践更多谈判技巧');
-
-    // 从对话历史中提取使用的技巧
-    if (AppState.opponentActiveSkill) {
-        analysis.skills_used.push(AppState.opponentActiveSkill);
+    if (recommendations && recommendations.length > 0) {
+        Elements.analysisRecommendations.innerHTML = recommendations.map((s, i) =>
+            `<div class="text-sm text-gray-300 mb-2">
+                <span class="text-terminal-accent mr-1">${i + 1}.</span>${escapeHtml(s)}
+            </div>`
+        ).join('');
+    } else {
+        Elements.analysisRecommendations.innerHTML = '<div class="text-sm text-terminal-textDim">暂无</div>';
     }
 
-    renderAnalysisReport(analysis);
+    // 使用的技巧
+    if (skills_detected && skills_detected.length > 0) {
+        Elements.analysisSkillsUsed.innerHTML = skills_detected.map(s =>
+            `<span class="inline-block bg-slate-800 text-terminal-accent px-2 py-1 rounded text-xs mr-2 mb-1">${escapeHtml(s)}</span>`
+        ).join('');
+    } else {
+        Elements.analysisSkillsUsed.innerHTML = '<span class="text-xs text-terminal-textDim">未检测到具体技巧</span>';
+    }
+}
+
+/**
+ * 增强版分析报告渲染（包含哈佛谈判术分析）
+ */
+function renderAnalysisReportEnhanced(analysis) {
+    const { result, result_color, result_description, final_price, target_price, batna,
+          price_difference, relationship_score, turn_count, strengths, weaknesses,
+          recommendations, skills_used, harvard_analysis, overall_score, key_moments,
+          relationship_assessment, is_value_type, goal_description, success_criteria,
+          success_explanation } = analysis;
+
+    const config = ScenarioConfig[AppState.scenario] || AppState.scenarios[AppState.scenario] || {};
+    const currency = config.currency || '¥';
+
+    // 结果状态
+    let resultClass, resultIcon, scoreColor;
+    if (result === '成功') {
+        resultClass = 'bg-green-900/50 border-green-500';
+        resultIcon = '✓';
+        scoreColor = 'text-green-400';
+    } else if (result === '部分成功') {
+        resultClass = 'bg-yellow-900/50 border-yellow-500';
+        resultIcon = '◐';
+        scoreColor = 'text-yellow-400';
+    } else {
+        resultClass = 'bg-red-900/50 border-red-500';
+        resultIcon = '✗';
+        scoreColor = 'text-red-400';
+    }
+
+    // 综合评分颜色
+    const getScoreColor = (score) => {
+        if (score >= 80) return 'text-green-400';
+        if (score >= 60) return 'text-yellow-400';
+        return 'text-red-400';
+    };
+
+    // 构建主结果区域
+    let mainResultHtml = `
+        <div class="mb-6">
+            <div class="flex items-center gap-4 p-4 ${resultClass} border rounded-lg">
+                <span class="text-3xl">${resultIcon}</span>
+                <div class="flex-1">
+                    <div class="text-lg font-bold text-white">${escapeHtml(result)}</div>
+                    <div class="text-sm text-gray-300 mt-1">${escapeHtml(result_description)}</div>
+                </div>
+                ${overall_score ? `
+                <div class="text-center">
+                    <div class="text-3xl font-bold ${getScoreColor(overall_score)}">${overall_score}</div>
+                    <div class="text-xs text-terminal-textDim">综合评分</div>
+                </div>
+                ` : ''}
+            </div>
+            ${success_explanation ? `
+            <div class="mt-2 p-3 bg-slate-800 rounded text-xs text-gray-400">
+                <span class="text-terminal-textDim">📊 判定依据：</span>${escapeHtml(success_explanation)}
+            </div>
+            ` : ''}
+        </div>
+    `;
+
+    // 数据指标区域 - 根据场景类型显示不同内容
+    if (is_value_type) {
+        mainResultHtml += `
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+                <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                    <div class="text-terminal-textDim text-xs mb-1">最终价格</div>
+                    <div class="text-xl font-bold text-terminal-accent">${currency}${final_price.toLocaleString()}</div>
+                </div>
+                <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                    <div class="text-terminal-textDim text-xs mb-1">目标价格</div>
+                    <div class="text-lg font-bold text-gray-300">${currency}${target_price.toLocaleString()}</div>
+                </div>
+                <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                    <div class="text-terminal-textDim text-xs mb-1">关系分数</div>
+                    <div class="text-xl font-bold ${relationship_score > 60 ? 'text-green-400' : relationship_score < 40 ? 'text-red-400' : 'text-gray-300'}">${relationship_score}</div>
+                </div>
+                <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                    <div class="text-terminal-textDim text-xs mb-1">谈判回合</div>
+                    <div class="text-xl font-bold text-gray-300">${turn_count}</div>
+                </div>
+            </div>
+        `;
+    } else {
+        mainResultHtml += `
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-6">
+                <div class="bg-slate-900 border border-slate-700 rounded-lg p-3">
+                    <div class="text-terminal-textDim text-xs mb-1">谈判目标</div>
+                    <div class="text-sm text-gray-300">${escapeHtml(goal_description || '达成共识')}</div>
+                </div>
+                <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                    <div class="text-terminal-textDim text-xs mb-1">关系分数</div>
+                    <div class="text-xl font-bold ${relationship_score > 60 ? 'text-green-400' : relationship_score < 40 ? 'text-red-400' : 'text-gray-300'}">${relationship_score}</div>
+                </div>
+                <div class="bg-slate-900 border border-slate-700 rounded-lg p-3 text-center">
+                    <div class="text-terminal-textDim text-xs mb-1">谈判回合</div>
+                    <div class="text-xl font-bold text-gray-300">${turn_count}</div>
+                </div>
+            </div>
+        `;
+    }
+
+    // 哈佛谈判术分析
+    if (harvard_analysis) {
+        mainResultHtml += `
+            <div class="mb-6 bg-slate-900 border border-slate-700 rounded-lg p-4">
+                <h3 class="text-terminal-accent font-bold mb-3 flex items-center gap-2">
+                    <span>📚</span> 哈佛谈判术评估
+                </h3>
+                <div class="space-y-3 text-sm">
+                    <div class="flex items-start gap-2">
+                        <span class="text-blue-400 font-semibold whitespace-nowrap">人问分离：</span>
+                        <span class="text-gray-300">${escapeHtml(harvard_analysis.separate_people_from_problem || '未评估')}</span>
+                    </div>
+                    <div class="flex items-start gap-2">
+                        <span class="text-blue-400 font-semibold whitespace-nowrap">关注利益：</span>
+                        <span class="text-gray-300">${escapeHtml(harvard_analysis.focus_on_interests || '未评估')}</span>
+                    </div>
+                    <div class="flex items-start gap-2">
+                        <span class="text-blue-400 font-semibold whitespace-nowrap">创造选项：</span>
+                        <span class="text-gray-300">${escapeHtml(harvard_analysis.invent_options || '未评估')}</span>
+                    </div>
+                    <div class="flex items-start gap-2">
+                        <span class="text-blue-400 font-semibold whitespace-nowrap">客观标准：</span>
+                        <span class="text-gray-300">${escapeHtml(harvard_analysis.use_objective_criteria || '未评估')}</span>
+                    </div>
+                    <div class="flex items-start gap-2">
+                        <span class="text-blue-400 font-semibold whitespace-nowrap">BATNA运用：</span>
+                        <span class="text-gray-300">${escapeHtml(harvard_analysis.batna_usage || '未评估')}</span>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    // 关键时刻分析
+    if (key_moments && key_moments.length > 0) {
+        mainResultHtml += `
+            <div class="mb-6 bg-slate-900 border border-slate-700 rounded-lg p-4">
+                <h3 class="text-terminal-accent font-bold mb-3 flex items-center gap-2">
+                    <span>⚡</span> 关键时刻分析
+                </h3>
+                <div class="space-y-2">
+                    ${key_moments.map(moment => `
+                        <div class="text-sm text-gray-300 flex items-start gap-2">
+                            <span class="text-yellow-400">→</span>
+                            <span>${escapeHtml(moment)}</span>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        `;
+    }
+
+    // 关系评估
+    if (relationship_assessment) {
+        mainResultHtml += `
+            <div class="mb-6 bg-slate-900 border border-slate-700 rounded-lg p-4">
+                <h3 class="text-terminal-accent font-bold mb-2 flex items-center gap-2">
+                    <span>🤝</span> 关系评估
+                </h3>
+                <p class="text-sm text-gray-300">${escapeHtml(relationship_assessment)}</p>
+            </div>
+        `;
+    }
+
+    Elements.analysisResult.innerHTML = mainResultHtml;
+
+    // 优势
+    if (strengths.length > 0) {
+        Elements.analysisStrengths.innerHTML = strengths.map(s =>
+            `<div class="flex items-start gap-2 text-sm mb-2"><span class="text-green-400 mr-1">✓</span><span class="text-gray-300">${escapeHtml(s)}</span></div>`
+        ).join('');
+    } else {
+        Elements.analysisStrengths.innerHTML = '<div class="text-sm text-terminal-textDim">未检测到明显优势</div>';
+    }
+
+    // 弱点
+    if (weaknesses.length > 0) {
+        Elements.analysisWeaknesses.innerHTML = weaknesses.map(s =>
+            `<div class="flex items-start gap-2 text-sm mb-2"><span class="text-red-400 mr-1">!</span><span class="text-gray-300">${escapeHtml(s)}</span></div>`
+        ).join('');
+    } else {
+        Elements.analysisWeaknesses.innerHTML = '<div class="text-sm text-terminal-textDim">未检测到明显问题</div>';
+    }
+
+    // 建议
+    if (recommendations.length > 0) {
+        Elements.analysisRecommendations.innerHTML = recommendations.map(s =>
+            `<div class="text-sm text-gray-300 mb-2"><span class="text-terminal-accent mr-1">→</span>${escapeHtml(s)}</div>`
+        ).join('');
+    } else {
+        Elements.analysisRecommendations.innerHTML = '<div class="text-sm text-terminal-textDim">暂无具体建议</div>';
+    }
+
+    // 使用的技巧
+    if (skills_used.length > 0) {
+        Elements.analysisSkillsUsed.innerHTML = skills_used.map(s =>
+            `<span class="inline-block bg-slate-800 text-terminal-accent px-2 py-1 rounded text-xs mr-2 mb-1">${escapeHtml(s)}</span>`
+        ).join('');
+    } else {
+        Elements.analysisSkillsUsed.innerHTML = '<span class="text-xs text-terminal-textDim">未检测到使用具体技巧</span>';
+    }
 }
 
 // ========================================
@@ -827,7 +1433,7 @@ async function saveNewScenario() {
 }
 
 /**
- * AI 随机生成场景
+ * AI 随机生成场景并直接进入谈判
  */
 async function generateRandomScenario() {
     const apiKey = localStorage.getItem('dealDojo_apiKey') || AppState.apiKey;
@@ -837,7 +1443,7 @@ async function generateRandomScenario() {
         return;
     }
 
-    showToast('正在生成场景...', 'info');
+    showToast('正在生成场景，请稍候...', 'info');
 
     try {
         // 获取随机案例模板
@@ -881,10 +1487,93 @@ async function generateRandomScenario() {
         const cleanedContent = content.replace(/```json\n?|\n?```/g, '').trim();
         const scenarioData = JSON.parse(cleanedContent);
 
-        // 填充表单
-        fillScenarioForm(scenarioData);
-        openScenarioModal();
-        showToast('场景已生成，请确认并保存', 'success');
+        // 直接创建场景并保存到后端
+        const createResponse = await fetch('/api/scenarios', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                name: scenarioData.name || '随机场景',
+                description: scenarioData.description || '',
+                opponent_name: scenarioData.opponent_name || '对手',
+                opponent_role: scenarioData.opponent_role || '',
+                context: scenarioData.context || '',
+                currency: scenarioData.currency || '¥',
+                starting_price: parseInt(scenarioData.starting_price) || 0,
+                target_price: parseInt(scenarioData.target_price) || 0,
+                batna: parseInt(scenarioData.batna) || 0,
+                scenario_type: scenarioData.scenario_type || 'non_value',
+                goal_description: scenarioData.goal_description || '',
+                success_criteria: scenarioData.success_criteria || '',
+                max_rounds: parseInt(scenarioData.max_rounds) || 20
+            })
+        });
+
+        if (!createResponse.ok) throw new Error('保存场景失败');
+
+        const newScenario = await createResponse.json();
+
+        // 添加到本地状态
+        AppState.scenarios[newScenario.id] = newScenario;
+        AppState.customScenarios.push(newScenario);
+
+        // 设置场景配置
+        ScenarioConfig[newScenario.id] = {
+            id: newScenario.id,
+            name: newScenario.name,
+            description: newScenario.description || '',
+            opponentName: newScenario.opponent_name,
+            opponent_name: newScenario.opponent_name,
+            opponentRole: newScenario.opponent_role,
+            opponent_role: newScenario.opponent_role,
+            startingPrice: newScenario.starting_price || 0,
+            starting_price: newScenario.starting_price || 0,
+            targetPrice: newScenario.target_price || 0,
+            target_price: newScenario.target_price || 0,
+            batna: newScenario.batna || 0,
+            context: newScenario.context,
+            currency: newScenario.currency || '¥',
+            scenario_type: newScenario.scenario_type || 'non_value',
+            scenarioType: newScenario.scenario_type || 'non_value',
+            goal_description: newScenario.goal_description || '',
+            goalDescription: newScenario.goal_description || '',
+            success_criteria: newScenario.success_criteria || '',
+            successCriteria: newScenario.success_criteria || '',
+            max_rounds: newScenario.max_rounds || 20,
+            maxRounds: newScenario.max_rounds || 20
+        };
+
+        showToast(`场景「${newScenario.name}」已生成，开始谈判！`, 'success');
+
+        // 直接进入谈判 - 先设置状态再渲染
+        AppState.scenario = newScenario.id;
+        AppState.maxRounds = newScenario.max_rounds || 20;
+        AppState.negotiationStatus = 'ongoing';
+        AppState.statusReason = '';
+        AppState.conversationHistory = [];
+        AppState.messages = [];
+        AppState.currentPrice = newScenario.starting_price || 0;
+        AppState.relationshipScore = 50;
+        AppState.turnCount = 0;
+        AppState.opponentActiveSkill = null;
+
+        // 渲染视图
+        showView('negotiation');
+        renderNegotiationView(newScenario.id);
+
+        // 更新侧边栏状态
+        updateRelationshipThermometer(50);
+        updateTurnCount(0);
+        updateOpponentSkill(null);
+
+        // 清除分析日志
+        Elements.analysisLog.innerHTML = `
+            <div class="text-xs text-terminal-textDim text-center py-4">
+                发送消息以获取分析...
+            </div>
+        `;
+
+        Elements.userInput.disabled = false;
+        Elements.userInput.focus();
 
     } catch (error) {
         console.error('生成场景失败:', error);
@@ -931,6 +1620,9 @@ function togglePriceFields(scenarioType) {
     }
 }
 
+// 将 togglePriceFields 暴露到全局作用域（因为 HTML 中使用了 onchange）
+window.togglePriceFields = togglePriceFields;
+
 async function loadCustomScenario(scenarioId) {
     const response = await fetch(`/api/scenario/${scenarioId}`);
     if (response.ok) {
@@ -940,6 +1632,7 @@ async function loadCustomScenario(scenarioId) {
         ScenarioConfig[scenarioId] = {
             id: scenarioId,
             name: scenario.name,
+            description: scenario.description || '',
             opponentName: scenario.opponent_name,
             opponent_name: scenario.opponent_name,
             opponentRole: scenario.opponent_role,
@@ -977,7 +1670,20 @@ async function loadCustomScenario(scenarioId) {
 // ========================================
 
 function renderScenarioCards() {
-    const allScenarios = [...Object.values(ScenarioConfig), ...AppState.customScenarios];
+    // 合并场景，避免重复（使用 id 去重）
+    const scenarioMap = new Map();
+
+    // 先添加默认场景
+    Object.values(ScenarioConfig).forEach(s => {
+        if (s.id) scenarioMap.set(s.id, s);
+    });
+
+    // 再添加从 API 加载的场景（可能覆盖默认场景的配置）
+    Object.values(AppState.scenarios).forEach(s => {
+        if (s.id) scenarioMap.set(s.id, s);
+    });
+
+    const allScenarios = Array.from(scenarioMap.values());
 
     Elements.scenariosGrid.innerHTML = allScenarios.map(s => {
         const startPrice = s.starting_price || s.startingPrice || 0;
@@ -989,12 +1695,19 @@ function renderScenarioCards() {
         const goalDescription = s.goal_description || s.goalDescription || '';
         const maxRounds = s.max_rounds || s.maxRounds || 20;
         const isValueType = scenarioType === 'value';
+        const difficulty = s.difficulty || 'normal';
 
         // 检查是否有历史记录
         const hasHistory = AppState.scenarioStates[s.id] && AppState.scenarioStates[s.id].messages.length > 0;
         const historyState = AppState.scenarioStates[s.id];
         const historyTurnCount = historyState?.turnCount || 0;
         const historyStatus = historyState?.negotiationStatus || 'ongoing';
+
+        // 难度标签
+        let difficultyBadge = '';
+        if (difficulty === 'hard') {
+            difficultyBadge = '<span class="text-xs bg-red-900 text-red-300 px-2 py-0.5 rounded whitespace-nowrap">🔥 困难</span>';
+        }
 
         // 状态标签
         let statusBadge = '';
@@ -1009,56 +1722,87 @@ function renderScenarioCards() {
         }
 
         return `
-            <div class="scenario-card bg-slate-900 border border-slate-700 rounded-lg p-5 hover:border-terminal-accent transition-all">
-                <div class="flex items-center flex-wrap gap-2 mb-2">
-                    <div class="text-terminal-accent font-semibold text-lg">${escapeHtml(s.name)}</div>
-                    <span class="text-xs ${isValueType ? 'bg-blue-900 text-blue-300' : 'bg-purple-900 text-purple-300'} px-2 py-0.5 rounded">
-                        ${isValueType ? '价值型' : '利益型'}
+            <div class="scenario-card bg-slate-900 border border-slate-700 rounded-lg p-5 hover:border-terminal-accent transition-all flex flex-col h-full ${difficulty === 'hard' ? 'border-red-900/50' : ''}">
+                <!-- 头部：标题和标签 -->
+                <div class="flex items-start gap-2 mb-2">
+                    <div class="text-terminal-accent font-semibold text-lg flex-1 min-w-0 leading-tight">${escapeHtml(s.name)}</div>
+                </div>
+                <div class="flex flex-wrap gap-1 mb-3">
+                    <span class="text-xs ${isValueType ? 'bg-blue-900 text-blue-300' : 'bg-purple-900 text-purple-300'} px-2 py-0.5 rounded whitespace-nowrap">
+                        ${isValueType ? '💰 价值型' : '🤝 利益型'}
                     </span>
+                    ${difficultyBadge}
                     ${statusBadge}
                 </div>
-                <div class="text-terminal-textDim text-sm mb-3">${escapeHtml(description)}</div>
-                ${s.is_default ? '<span class="text-xs text-terminal-warning bg-slate-800 px-2 py-1 rounded">默认场景</span>' : ''}
 
-                <!-- 谈判目标 -->
-                <div class="mt-3 text-xs">
-                    <span class="text-terminal-textDim">目标：</span>
-                    <span class="text-gray-300">${escapeHtml(goalDescription || (isValueType ? `${currency}${targetPrice.toLocaleString()}` : '找到双赢方案'))}</span>
+                <!-- 内容区：flex-1 让它占据剩余空间 -->
+                <div class="flex-1 flex flex-col">
+                    <!-- 描述 - 固定2行高度 -->
+                    <div class="text-terminal-textDim text-sm mb-3 line-clamp-2 min-h-[2.5rem]">${escapeHtml(description)}</div>
+
+                    <!-- 谈判目标 -->
+                    <div class="text-xs mb-3">
+                        <span class="text-terminal-textDim">🎯 目标：</span>
+                        <span class="text-gray-300">${escapeHtml(goalDescription || (isValueType ? `达成 ${currency}${targetPrice.toLocaleString()}` : '找到双赢方案'))}</span>
+                    </div>
+
+                    <!-- 价格信息（价值型）或成功标准（利益型）- 固定高度区域 -->
+                    <div class="bg-slate-800/50 rounded p-2 mb-3 min-h-[4.5rem]">
+                        ${isValueType ? `
+                            <div class="flex items-center justify-between text-xs mb-1">
+                                <span class="text-terminal-textDim">起始价</span>
+                                <span class="text-gray-300">${escapeHtml(currency)}${startPrice.toLocaleString()}</span>
+                            </div>
+                            <div class="flex items-center justify-between text-xs mb-1">
+                                <span class="text-terminal-textDim">目标价</span>
+                                <span class="text-terminal-accent font-semibold">${escapeHtml(currency)}${targetPrice.toLocaleString()}</span>
+                            </div>
+                            <div class="flex items-center justify-between text-xs">
+                                <span class="text-terminal-textDim">BATNA</span>
+                                <span class="text-terminal-warning">${escapeHtml(currency)}${(s.batna || 0).toLocaleString()}</span>
+                            </div>
+                        ` : `
+                            <div class="text-xs text-gray-400 line-clamp-3">
+                                <span class="text-terminal-textDim">成功标准：</span>
+                                ${escapeHtml(s.success_criteria || s.successCriteria || '达成双方都满意的协议')}
+                            </div>
+                        `}
+                    </div>
+
+                    <!-- 对手和回合信息 -->
+                    <div class="flex items-center justify-between text-xs mt-auto">
+                        <span class="text-terminal-accent truncate max-w-[60%]">👤 ${escapeHtml(opponentName)}</span>
+                        <span class="text-terminal-textDim whitespace-nowrap">⏱ ${maxRounds} 回合</span>
+                    </div>
                 </div>
 
-                ${isValueType ? `
-                <div class="flex items-center gap-2 mt-2">
-                    <div class="text-xs text-terminal-accent">${escapeHtml(currency)}${startPrice.toLocaleString()} → ${escapeHtml(currency)}${targetPrice.toLocaleString()}</div>
-                    <div class="text-xs text-gray-400">目标价</div>
-                </div>
-                <div class="flex items-center gap-4 mt-2">
-                    <span class="text-xs text-terminal-textDim">BATNA:</span>
-                    <span class="text-xs font-semibold text-gray-300">${escapeHtml(currency)}${(s.batna || 0).toLocaleString()}</span>
-                </div>
-                ` : ''}
-
-                <div class="flex items-center justify-between mt-3">
-                    <span class="text-xs text-terminal-accent">${escapeHtml(opponentName)}</span>
-                    <span class="text-xs text-terminal-textDim">最多 ${maxRounds} 回合</span>
-                </div>
-                <div class="mt-4 pt-3 border-t border-slate-700 flex flex-wrap gap-2">
-                    ${hasHistory ? `
-                        <button class="flex-1 bg-terminal-accent text-slate-950 px-3 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
-                                onclick="continueScenario('${s.id}')">
-                            继续谈判
-                        </button>
-                        <button class="px-3 py-2 bg-slate-800 text-terminal-warning border border-slate-600 rounded text-sm hover:bg-slate-700 transition-colors"
-                                onclick="resetAndStartScenario('${s.id}', event)">
-                            重置
-                        </button>
-                    ` : `
-                        <button class="flex-1 bg-terminal-accent text-slate-950 px-3 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
-                                onclick="startScenario('${s.id}')">
-                            开始谈判
-                        </button>
-                    `}
-                    ${!s.is_default ? `<button class="px-3 py-2 bg-slate-800 text-terminal-danger border border-slate-600 rounded text-sm hover:bg-slate-700 transition-colors"
-                                onclick="handleDeleteScenario('${s.id}', event)">删除</button>` : ''}
+                <!-- 底部按钮区：始终在底部，固定高度 -->
+                <div class="mt-4 pt-3 border-t border-slate-700">
+                    <div class="flex gap-2 h-9">
+                        ${hasHistory ? `
+                            <button class="flex-1 bg-terminal-accent text-slate-950 px-3 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
+                                    onclick="continueScenario('${s.id}')">
+                                继续谈判
+                            </button>
+                            <button class="w-9 flex items-center justify-center bg-slate-800 text-terminal-warning border border-slate-600 rounded text-sm hover:bg-slate-700 transition-colors"
+                                    onclick="resetAndStartScenario('${s.id}', event)"
+                                    title="重置进度">
+                                ↺
+                            </button>
+                        ` : `
+                            <button class="flex-1 bg-terminal-accent text-slate-950 px-3 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
+                                    onclick="startScenario('${s.id}')">
+                                开始谈判
+                            </button>
+                        `}
+                        ${!s.is_default ? `
+                            <button class="w-9 flex items-center justify-center bg-slate-800 text-terminal-danger border border-slate-600 rounded text-sm hover:bg-slate-700 transition-colors"
+                                    onclick="handleDeleteScenario('${s.id}', event)"
+                                    title="删除场景">
+                                🗑
+                            </button>
+                        ` : ''}
+                    </div>
                 </div>
             </div>
         `;
@@ -1197,6 +1941,7 @@ async function loadCustomScenarioConfig(scenarioId) {
         ScenarioConfig[scenarioId] = {
             id: scenarioId,
             name: scenario.name,
+            description: scenario.description || '',
             opponentName: scenario.opponent_name,
             opponent_name: scenario.opponent_name,
             opponentRole: scenario.opponent_role,
@@ -1247,34 +1992,88 @@ async function handleDeleteScenario(scenarioId, event) {
  */
 function renderNegotiationViewWithHistory(scenarioId) {
     const config = ScenarioConfig[scenarioId] || AppState.scenarios[scenarioId] || ScenarioConfig.car_deal;
+    const scenarioName = config.name || '谈判场景';
+    const description = config.description || '';
     const opponentName = config.opponentName || config.opponent_name;
     const context = config.context;
+    const startingPrice = config.startingPrice || config.starting_price || 0;
+    const targetPrice = config.targetPrice || config.target_price || 0;
+    const batna = config.batna || 0;
+    const currency = config.currency || '¥';
     const scenarioType = config.scenario_type || config.scenarioType || 'value';
     const goalDescription = config.goal_description || config.goalDescription || '';
+    const successCriteria = config.success_criteria || config.successCriteria || '';
     const maxRounds = config.max_rounds || config.maxRounds || 20;
+    const isValueType = scenarioType === 'value';
 
     Elements.opponentName.textContent = opponentName;
     Elements.scenarioContext.textContent = context;
 
     AppState.maxRounds = maxRounds;
 
-    // 显示谈判目标
-    const goalHtml = goalDescription ? `
-        <div class="mt-2 pt-2 border-t border-slate-700">
-            <span class="text-terminal-accent font-semibold">你的目标：</span>
-            <span class="text-gray-200">${escapeHtml(goalDescription)}</span>
+    // 构建价格信息（仅价值型）
+    const priceInfoHtml = isValueType && startingPrice > 0 ? `
+        <div class="mt-3 pt-3 border-t border-slate-700 grid grid-cols-3 gap-4 text-center">
+            <div>
+                <div class="text-xs text-terminal-textDim">起始价格</div>
+                <div class="text-sm font-semibold text-gray-300">${escapeHtml(currency)}${startingPrice.toLocaleString()}</div>
+            </div>
+            <div>
+                <div class="text-xs text-terminal-textDim">目标价格</div>
+                <div class="text-sm font-semibold text-terminal-accent">${escapeHtml(currency)}${targetPrice.toLocaleString()}</div>
+            </div>
+            <div>
+                <div class="text-xs text-terminal-textDim">BATNA</div>
+                <div class="text-sm font-semibold text-terminal-warning">${escapeHtml(currency)}${batna.toLocaleString()}</div>
+            </div>
         </div>
     ` : '';
 
-    // 构建聊天记录 HTML
+    // 构建聊天记录 HTML - 完整场景信息
     let messagesHtml = `
-        <div class="message-enter bg-slate-850 border-l-4 border-terminal-accent p-3 rounded-r">
-            <p class="text-sm text-gray-300">${escapeHtml(context)}</p>
-            ${goalHtml}
-            <div class="mt-2 text-xs text-terminal-textDim">
-                场景类型：${scenarioType === 'value' ? '价值型谈判' : '利益型谈判'} |
-                最多 ${maxRounds} 回合
+        <div class="message-enter bg-slate-850 border-l-4 border-terminal-accent p-4 rounded-r">
+            <!-- 场景标题 -->
+            <div class="flex items-center gap-3 mb-3">
+                <h3 class="text-lg font-bold text-terminal-accent">${escapeHtml(scenarioName)}</h3>
+                <span class="text-xs ${isValueType ? 'bg-blue-900 text-blue-300' : 'bg-purple-900 text-purple-300'} px-2 py-0.5 rounded">
+                    ${isValueType ? '价值型谈判' : '利益型谈判'}
+                </span>
+                <span class="text-xs bg-yellow-900 text-yellow-300 px-2 py-0.5 rounded">
+                    继续中
+                </span>
             </div>
+
+            <!-- 场景描述 -->
+            ${description ? `<p class="text-sm text-gray-400 mb-3">${escapeHtml(description)}</p>` : ''}
+
+            <!-- 场景背景 -->
+            <div class="mb-3">
+                <div class="text-xs text-terminal-textDim mb-1">📋 场景背景</div>
+                <p class="text-sm text-gray-300">${escapeHtml(context)}</p>
+            </div>
+
+            <!-- 谈判目标 -->
+            <div class="bg-slate-900 rounded p-3 mb-3">
+                <div class="text-xs text-terminal-textDim mb-1">🎯 你的目标</div>
+                <p class="text-sm text-gray-200 font-medium">${escapeHtml(goalDescription || (isValueType ? `以${currency}${targetPrice.toLocaleString()}或更优的价格达成交易` : '找到满足双方核心利益的解决方案'))}</p>
+                ${successCriteria ? `
+                <div class="mt-2 pt-2 border-t border-slate-700">
+                    <div class="text-xs text-terminal-textDim mb-1">✅ 成功标准</div>
+                    <p class="text-xs text-gray-400">${escapeHtml(successCriteria)}</p>
+                </div>
+                ` : ''}
+            </div>
+
+            <!-- 对手信息 -->
+            <div class="flex items-center gap-2 mb-2">
+                <div class="w-6 h-6 bg-slate-700 rounded-full flex items-center justify-center">
+                    <span class="text-xs text-terminal-text">${opponentName.charAt(0)}</span>
+                </div>
+                <span class="text-sm text-terminal-accent font-medium">${escapeHtml(opponentName)}</span>
+                <span class="text-xs text-terminal-textDim">· 最多 ${maxRounds} 回合</span>
+            </div>
+
+            ${priceInfoHtml}
         </div>
     `;
 
@@ -1328,8 +2127,7 @@ function renderNegotiationViewWithHistory(scenarioId) {
     Elements.chatMessages.innerHTML = messagesHtml;
 
     // 更新进度条（仅价值型显示价格）
-    const startingPrice = config.startingPrice || config.starting_price || 0;
-    if (scenarioType === 'value' && startingPrice > 0) {
+    if (isValueType && startingPrice > 0) {
         updatePriceMeter(AppState.currentPrice);
         const priceMeterPanel = document.querySelector('#currentPrice')?.closest('.bg-slate-900');
         if (priceMeterPanel) priceMeterPanel.style.display = 'block';
@@ -1363,12 +2161,19 @@ function renderNegotiationViewWithHistory(scenarioId) {
 
 function renderNegotiationView(scenarioId = 'car_deal') {
     const config = ScenarioConfig[scenarioId] || AppState.scenarios[scenarioId] || ScenarioConfig.car_deal;
+    const scenarioName = config.name || '谈判场景';
+    const description = config.description || '';
     const opponentName = config.opponentName || config.opponent_name;
     const context = config.context;
     const startingPrice = config.startingPrice || config.starting_price || 0;
+    const targetPrice = config.targetPrice || config.target_price || 0;
+    const batna = config.batna || 0;
+    const currency = config.currency || '¥';
     const scenarioType = config.scenario_type || config.scenarioType || 'value';
     const goalDescription = config.goal_description || config.goalDescription || '';
+    const successCriteria = config.success_criteria || config.successCriteria || '';
     const maxRounds = config.max_rounds || config.maxRounds || 20;
+    const isValueType = scenarioType === 'value';
 
     Elements.opponentName.textContent = opponentName;
     Elements.scenarioContext.textContent = context;
@@ -1378,23 +2183,73 @@ function renderNegotiationView(scenarioId = 'car_deal') {
     AppState.statusReason = '';
     AppState.maxRounds = maxRounds;
 
-    // 显示谈判目标
-    const goalHtml = goalDescription ? `
-        <div class="mt-2 pt-2 border-t border-slate-700">
-            <span class="text-terminal-accent font-semibold">你的目标：</span>
-            <span class="text-gray-200">${escapeHtml(goalDescription)}</span>
+    // 构建价格信息（仅价值型）
+    const priceInfoHtml = isValueType && startingPrice > 0 ? `
+        <div class="mt-3 pt-3 border-t border-slate-700 grid grid-cols-3 gap-4 text-center">
+            <div>
+                <div class="text-xs text-terminal-textDim">起始价格</div>
+                <div class="text-sm font-semibold text-gray-300">${escapeHtml(currency)}${startingPrice.toLocaleString()}</div>
+            </div>
+            <div>
+                <div class="text-xs text-terminal-textDim">目标价格</div>
+                <div class="text-sm font-semibold text-terminal-accent">${escapeHtml(currency)}${targetPrice.toLocaleString()}</div>
+            </div>
+            <div>
+                <div class="text-xs text-terminal-textDim">BATNA</div>
+                <div class="text-sm font-semibold text-terminal-warning">${escapeHtml(currency)}${batna.toLocaleString()}</div>
+            </div>
         </div>
     ` : '';
 
-    // 清除聊天记录，保留上下文
+    // 清除聊天记录，显示完整场景信息
     Elements.chatMessages.innerHTML = `
-        <div class="message-enter bg-slate-850 border-l-4 border-terminal-accent p-3 rounded-r">
-            <p class="text-sm text-gray-300">${escapeHtml(context)}</p>
-            ${goalHtml}
-            <div class="mt-2 text-xs text-terminal-textDim">
-                场景类型：${scenarioType === 'value' ? '价值型谈判' : '利益型谈判'} |
-                最多 ${maxRounds} 回合
+        <div class="message-enter bg-slate-850 border-l-4 border-terminal-accent p-4 rounded-r">
+            <!-- 场景标题 -->
+            <div class="flex items-center gap-3 mb-3">
+                <h3 class="text-lg font-bold text-terminal-accent">${escapeHtml(scenarioName)}</h3>
+                <span class="text-xs ${isValueType ? 'bg-blue-900 text-blue-300' : 'bg-purple-900 text-purple-300'} px-2 py-0.5 rounded">
+                    ${isValueType ? '价值型谈判' : '利益型谈判'}
+                </span>
             </div>
+
+            <!-- 场景描述 -->
+            ${description ? `<p class="text-sm text-gray-400 mb-3">${escapeHtml(description)}</p>` : ''}
+
+            <!-- 场景背景 -->
+            <div class="mb-3">
+                <div class="text-xs text-terminal-textDim mb-1">📋 场景背景</div>
+                <p class="text-sm text-gray-300">${escapeHtml(context)}</p>
+            </div>
+
+            <!-- 谈判目标 -->
+            <div class="bg-slate-900 rounded p-3 mb-3">
+                <div class="text-xs text-terminal-textDim mb-1">🎯 你的目标</div>
+                <p class="text-sm text-gray-200 font-medium">${escapeHtml(goalDescription || (isValueType ? `以${currency}${targetPrice.toLocaleString()}或更优的价格达成交易` : '找到满足双方核心利益的解决方案'))}</p>
+                ${successCriteria ? `
+                <div class="mt-2 pt-2 border-t border-slate-700">
+                    <div class="text-xs text-terminal-textDim mb-1">✅ 成功标准</div>
+                    <p class="text-xs text-gray-400">${escapeHtml(successCriteria)}</p>
+                </div>
+                ` : ''}
+            </div>
+
+            <!-- 对手信息 -->
+            <div class="flex items-center gap-2 mb-2">
+                <div class="w-6 h-6 bg-slate-700 rounded-full flex items-center justify-center">
+                    <span class="text-xs text-terminal-text">${opponentName.charAt(0)}</span>
+                </div>
+                <span class="text-sm text-terminal-accent font-medium">${escapeHtml(opponentName)}</span>
+                <span class="text-xs text-terminal-textDim">· 最多 ${maxRounds} 回合</span>
+            </div>
+
+            ${priceInfoHtml}
+        </div>
+
+        <!-- 开始提示 -->
+        <div class="text-center py-3">
+            <span class="text-xs text-terminal-textDim bg-slate-800 px-3 py-1 rounded-full">
+                💬 开始输入你的第一句话来开启谈判
+            </span>
         </div>
     `;
 
@@ -2029,3 +2884,13 @@ async function updateSkillsReference2() {
 
 // 启动应用
 document.addEventListener('DOMContentLoaded', initialize);
+
+// 将需要在 HTML onclick 中使用的函数暴露到全局作用域
+window.startScenario = startScenario;
+window.continueScenario = continueScenario;
+window.resetAndStartScenario = resetAndStartScenario;
+window.handleDeleteScenario = handleDeleteScenario;
+window.showAnalysisView = showAnalysisView;
+window.generateAnalysisReport = generateAnalysisReport;
+window.showSkillDetail = showSkillDetail;
+window.closeSkillModal = closeSkillModal;

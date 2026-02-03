@@ -163,6 +163,32 @@
     border-color: #22c55e;
 }
 
+/* 场景卡片网格对齐 */
+#scenariosGrid {
+    align-items: stretch;
+}
+
+#scenariosGrid > .scenario-card {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+/* 文本截断 - 兼容性 */
+.line-clamp-2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.line-clamp-3 {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
 /* Analysis result animation */
 .fade-in {
     animation: fadeIn 0.5s ease-out;
