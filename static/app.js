@@ -23,7 +23,9 @@ const AppState = {
     currentView: 'scenarios', // negotiation, scenarios, analysis
     customScenarios: [],
     negotiationStatus: 'ongoing', // ongoing, success, failed, timeout
-    statusReason: ''
+    statusReason: '',
+    // 保存每个场景的历史状态
+    scenarioStates: {}  // { scenarioId: { messages, conversationHistory, turnCount, currentPrice, relationshipScore, negotiationStatus, statusReason } }
 };
 
 // 场景配置
@@ -71,6 +73,9 @@ You act as Opponent in a negotiation, but you return data in JSON format to upda
 - You are tough, emotional, and use tactics like "The Flinch" (大吃一惊) or "Walk Away" (假装离开).
 - You NEVER accept the first offer immediately.
 - Use different negotiation strategies based on the scenario.
+- **CRITICAL: Stay in character! Your personality, tone, and attitude MUST be consistent throughout the conversation.**
+- If the user returns after a break, acknowledge it naturally (e.g., "你回来了啊" or "我们继续谈吧") while maintaining your character.
+- Your responses should logically follow the conversation history - remember previous offers, promises, and the overall negotiation dynamics.
 
 **Role 2: The Mentor (Harvard Style - Invisible)**
 - You analyze the user's negotiation quality (score 0-100).
@@ -83,6 +88,12 @@ Based on Harvard's "Getting to Yes" principles, you MUST evaluate if the negotia
 - FAILURE conditions: Relationship completely broken, negotiation deadlock with no progress, user made unrecoverable mistakes (e.g., threats, insults)
 - For value negotiations: compare current price with target/BATNA
 - For non-value negotiations: assess if user found creative solutions addressing underlying interests
+
+**Conversation Continuity:**
+- The conversation history is provided. Use it to maintain logical consistency.
+- Remember the relationship score - if it's low, you should be more guarded; if high, more cooperative.
+- If there were previous offers or commitments, reference them when relevant.
+- Your emotional state should reflect the conversation history.
 
 **Response Format (JSON ONLY):**
 \`\`\`json
@@ -111,7 +122,8 @@ Based on Harvard's "Getting to Yes" principles, you MUST evaluate if the negotia
 7. mentor_analysis.feedback: Brief Chinese tip if the user did well or needs improvement
 8. negotiation_status: MUST be one of: "ongoing" (continue), "success" (user achieved goal), "failed" (negotiation broke down)
 9. status_reason: If status is not "ongoing", explain WHY in Chinese (e.g., "达成双赢协议" or "关系破裂，对方拒绝继续谈判")
-10. For non-value negotiations (no price), focus on whether interests are being addressed, not positions`;
+10. For non-value negotiations (no price), focus on whether interests are being addressed, not positions
+11. **MAINTAIN CONSISTENCY**: Your character, attitude, and previous statements must remain consistent throughout the negotiation`;
 
 // ========================================
 // DOM 元素
@@ -133,8 +145,7 @@ const Elements = {
     analysisLog: document.getElementById('analysisLog'),
     opponentName: document.getElementById('opponentName'),
     scenarioContext: document.getElementById('scenarioContext'),
-    scenarioSelect: document.getElementById('scenarioSelect'),
-    resetBtn: document.getElementById('resetBtn'),
+    // scenarioSelect removed - using scenario cards instead
     turnCount: document.getElementById('turnCount'),
     opponentActiveSkill: document.getElementById('opponentActiveSkill'),
     // 主页面元素
@@ -979,13 +990,32 @@ function renderScenarioCards() {
         const maxRounds = s.max_rounds || s.maxRounds || 20;
         const isValueType = scenarioType === 'value';
 
+        // 检查是否有历史记录
+        const hasHistory = AppState.scenarioStates[s.id] && AppState.scenarioStates[s.id].messages.length > 0;
+        const historyState = AppState.scenarioStates[s.id];
+        const historyTurnCount = historyState?.turnCount || 0;
+        const historyStatus = historyState?.negotiationStatus || 'ongoing';
+
+        // 状态标签
+        let statusBadge = '';
+        if (hasHistory) {
+            if (historyStatus === 'success') {
+                statusBadge = '<span class="text-xs bg-green-900 text-green-300 px-2 py-0.5 rounded ml-2">✓ 已成功</span>';
+            } else if (historyStatus === 'failed' || historyStatus === 'timeout') {
+                statusBadge = '<span class="text-xs bg-red-900 text-red-300 px-2 py-0.5 rounded ml-2">✗ 已结束</span>';
+            } else {
+                statusBadge = `<span class="text-xs bg-yellow-900 text-yellow-300 px-2 py-0.5 rounded ml-2">进行中 (${historyTurnCount}/${maxRounds})</span>`;
+            }
+        }
+
         return `
             <div class="scenario-card bg-slate-900 border border-slate-700 rounded-lg p-5 hover:border-terminal-accent transition-all">
-                <div class="flex items-center gap-2 mb-2">
+                <div class="flex items-center flex-wrap gap-2 mb-2">
                     <div class="text-terminal-accent font-semibold text-lg">${escapeHtml(s.name)}</div>
                     <span class="text-xs ${isValueType ? 'bg-blue-900 text-blue-300' : 'bg-purple-900 text-purple-300'} px-2 py-0.5 rounded">
                         ${isValueType ? '价值型' : '利益型'}
                     </span>
+                    ${statusBadge}
                 </div>
                 <div class="text-terminal-textDim text-sm mb-3">${escapeHtml(description)}</div>
                 ${s.is_default ? '<span class="text-xs text-terminal-warning bg-slate-800 px-2 py-1 rounded">默认场景</span>' : ''}
@@ -1011,11 +1041,22 @@ function renderScenarioCards() {
                     <span class="text-xs text-terminal-accent">${escapeHtml(opponentName)}</span>
                     <span class="text-xs text-terminal-textDim">最多 ${maxRounds} 回合</span>
                 </div>
-                <div class="mt-4 pt-3 border-t border-slate-700 flex gap-2">
-                    <button class="flex-1 bg-terminal-accent text-slate-950 px-3 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
-                            onclick="startScenario('${s.id}')">
-                        开始谈判
-                    </button>
+                <div class="mt-4 pt-3 border-t border-slate-700 flex flex-wrap gap-2">
+                    ${hasHistory ? `
+                        <button class="flex-1 bg-terminal-accent text-slate-950 px-3 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
+                                onclick="continueScenario('${s.id}')">
+                            继续谈判
+                        </button>
+                        <button class="px-3 py-2 bg-slate-800 text-terminal-warning border border-slate-600 rounded text-sm hover:bg-slate-700 transition-colors"
+                                onclick="resetAndStartScenario('${s.id}', event)">
+                            重置
+                        </button>
+                    ` : `
+                        <button class="flex-1 bg-terminal-accent text-slate-950 px-3 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors"
+                                onclick="startScenario('${s.id}')">
+                            开始谈判
+                        </button>
+                    `}
                     ${!s.is_default ? `<button class="px-3 py-2 bg-slate-800 text-terminal-danger border border-slate-600 rounded text-sm hover:bg-slate-700 transition-colors"
                                 onclick="handleDeleteScenario('${s.id}', event)">删除</button>` : ''}
                 </div>
@@ -1025,10 +1066,158 @@ function renderScenarioCards() {
 }
 
 /**
- * 开始/重新开始场景
+ * 保存当前场景状态
+ */
+function saveCurrentScenarioState() {
+    if (!AppState.scenario) return;
+
+    AppState.scenarioStates[AppState.scenario] = {
+        messages: [...AppState.messages],
+        conversationHistory: [...AppState.conversationHistory],
+        turnCount: AppState.turnCount,
+        currentPrice: AppState.currentPrice,
+        relationshipScore: AppState.relationshipScore,
+        negotiationStatus: AppState.negotiationStatus,
+        statusReason: AppState.statusReason,
+        opponentActiveSkill: AppState.opponentActiveSkill
+    };
+
+    // 保存到 localStorage
+    try {
+        localStorage.setItem('dealDojo_scenarioStates', JSON.stringify(AppState.scenarioStates));
+    } catch (e) {
+        console.warn('无法保存场景状态到 localStorage:', e);
+    }
+}
+
+/**
+ * 恢复场景状态
+ */
+function restoreScenarioState(scenarioId) {
+    const state = AppState.scenarioStates[scenarioId];
+    if (!state) return false;
+
+    AppState.messages = [...state.messages];
+    AppState.conversationHistory = [...state.conversationHistory];
+    AppState.turnCount = state.turnCount;
+    AppState.currentPrice = state.currentPrice;
+    AppState.relationshipScore = state.relationshipScore;
+    AppState.negotiationStatus = state.negotiationStatus;
+    AppState.statusReason = state.statusReason;
+    AppState.opponentActiveSkill = state.opponentActiveSkill;
+
+    return true;
+}
+
+/**
+ * 加载保存的场景状态
+ */
+function loadSavedScenarioStates() {
+    try {
+        const saved = localStorage.getItem('dealDojo_scenarioStates');
+        if (saved) {
+            AppState.scenarioStates = JSON.parse(saved);
+        }
+    } catch (e) {
+        console.warn('无法加载场景状态:', e);
+    }
+}
+
+/**
+ * 开始新场景（清除历史）
  */
 function startScenario(scenarioId) {
+    // 保存当前场景状态
+    saveCurrentScenarioState();
+
+    // 清除该场景的历史状态
+    delete AppState.scenarioStates[scenarioId];
+
     selectScenario(scenarioId);
+}
+
+/**
+ * 继续已有场景（恢复历史）
+ */
+function continueScenario(scenarioId) {
+    // 保存当前场景状态
+    saveCurrentScenarioState();
+
+    // 检查是否有保存的状态
+    if (AppState.scenarioStates[scenarioId]) {
+        AppState.scenario = scenarioId;
+
+        // 加载场景配置
+        if (AppState.scenarios[scenarioId] && !ScenarioConfig[scenarioId]) {
+            loadCustomScenarioConfig(scenarioId);
+        }
+
+        // 恢复状态
+        restoreScenarioState(scenarioId);
+
+        // 渲染视图
+        renderNegotiationViewWithHistory(scenarioId);
+        showView('negotiation');
+    } else {
+        // 没有历史，开始新的
+        startScenario(scenarioId);
+    }
+}
+
+/**
+ * 重置并开始场景
+ */
+function resetAndStartScenario(scenarioId, event) {
+    event.stopPropagation();
+
+    if (confirm('确定要重置这个场景吗？所有谈判历史将被清除。')) {
+        // 清除该场景的历史
+        delete AppState.scenarioStates[scenarioId];
+
+        // 保存到 localStorage
+        try {
+            localStorage.setItem('dealDojo_scenarioStates', JSON.stringify(AppState.scenarioStates));
+        } catch (e) {
+            console.warn('无法保存场景状态:', e);
+        }
+
+        // 刷新卡片显示
+        renderScenarioCards();
+
+        showToast('场景已重置', 'success');
+    }
+}
+
+/**
+ * 加载自定义场景配置到 ScenarioConfig
+ */
+async function loadCustomScenarioConfig(scenarioId) {
+    const scenario = AppState.scenarios[scenarioId];
+    if (scenario) {
+        ScenarioConfig[scenarioId] = {
+            id: scenarioId,
+            name: scenario.name,
+            opponentName: scenario.opponent_name,
+            opponent_name: scenario.opponent_name,
+            opponentRole: scenario.opponent_role,
+            opponent_role: scenario.opponent_role,
+            startingPrice: scenario.starting_price || 0,
+            starting_price: scenario.starting_price || 0,
+            targetPrice: scenario.target_price || 0,
+            target_price: scenario.target_price || 0,
+            batna: scenario.batna || 0,
+            context: scenario.context,
+            currency: scenario.currency || '¥',
+            scenario_type: scenario.scenario_type || 'value',
+            scenarioType: scenario.scenario_type || 'value',
+            goal_description: scenario.goal_description || '',
+            goalDescription: scenario.goal_description || '',
+            success_criteria: scenario.success_criteria || '',
+            successCriteria: scenario.success_criteria || '',
+            max_rounds: scenario.max_rounds || 20,
+            maxRounds: scenario.max_rounds || 20
+        };
+    }
 }
 
 /**
@@ -1052,6 +1241,125 @@ async function handleDeleteScenario(scenarioId, event) {
 // ========================================
 // 渲染谈判视图
 // ========================================
+
+/**
+ * 渲染带历史记录的谈判视图
+ */
+function renderNegotiationViewWithHistory(scenarioId) {
+    const config = ScenarioConfig[scenarioId] || AppState.scenarios[scenarioId] || ScenarioConfig.car_deal;
+    const opponentName = config.opponentName || config.opponent_name;
+    const context = config.context;
+    const scenarioType = config.scenario_type || config.scenarioType || 'value';
+    const goalDescription = config.goal_description || config.goalDescription || '';
+    const maxRounds = config.max_rounds || config.maxRounds || 20;
+
+    Elements.opponentName.textContent = opponentName;
+    Elements.scenarioContext.textContent = context;
+
+    AppState.maxRounds = maxRounds;
+
+    // 显示谈判目标
+    const goalHtml = goalDescription ? `
+        <div class="mt-2 pt-2 border-t border-slate-700">
+            <span class="text-terminal-accent font-semibold">你的目标：</span>
+            <span class="text-gray-200">${escapeHtml(goalDescription)}</span>
+        </div>
+    ` : '';
+
+    // 构建聊天记录 HTML
+    let messagesHtml = `
+        <div class="message-enter bg-slate-850 border-l-4 border-terminal-accent p-3 rounded-r">
+            <p class="text-sm text-gray-300">${escapeHtml(context)}</p>
+            ${goalHtml}
+            <div class="mt-2 text-xs text-terminal-textDim">
+                场景类型：${scenarioType === 'value' ? '价值型谈判' : '利益型谈判'} |
+                最多 ${maxRounds} 回合
+            </div>
+        </div>
+    `;
+
+    // 添加历史消息
+    AppState.messages.forEach(msg => {
+        if (msg.user) {
+            messagesHtml += `
+                <div class="message-enter flex justify-end">
+                    <div class="max-w-[80%] bg-terminal-accent text-slate-950 px-4 py-2 rounded">
+                        <p class="text-sm">${escapeHtml(msg.user)}</p>
+                    </div>
+                </div>
+            `;
+        }
+        if (msg.opponent) {
+            messagesHtml += `
+                <div class="message-enter">
+                    <div class="flex gap-3">
+                        <div class="w-8 h-8 bg-slate-700 rounded-full flex items-center justify-center shrink-0">
+                            <span class="text-xs text-terminal-text">${opponentName.charAt(0)}</span>
+                        </div>
+                        <div class="bg-slate-850 border border-slate-700 px-4 py-2 rounded max-w-[80%]">
+                            <p class="text-sm text-gray-200">${escapeHtml(msg.opponent)}</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+    });
+
+    // 如果谈判已结束，显示结束消息
+    if (AppState.negotiationStatus !== 'ongoing') {
+        const status = AppState.negotiationStatus;
+        const reason = AppState.statusReason;
+        const statusText = status === 'success' ? '🎉 谈判成功！' :
+                           status === 'failed' ? '❌ 谈判失败' :
+                           '⏰ 谈判超时';
+
+        messagesHtml += `
+            <div class="message-enter bg-slate-850 border-l-4 p-3 rounded-r mt-4 ${status === 'success' ? 'border-terminal-accent' : 'border-terminal-danger'}">
+                <p class="text-lg font-bold ${status === 'success' ? 'text-terminal-accent' : 'text-terminal-danger'}">${statusText}</p>
+                <p class="text-sm text-gray-300 mt-2">${escapeHtml(reason)}</p>
+                <button onclick="showAnalysisView(); generateAnalysisReport();"
+                        class="mt-3 bg-terminal-accent text-slate-950 px-4 py-2 rounded text-sm font-semibold hover:bg-terminal-accentDim transition-colors">
+                    查看分析报告
+                </button>
+            </div>
+        `;
+    }
+
+    Elements.chatMessages.innerHTML = messagesHtml;
+
+    // 更新进度条（仅价值型显示价格）
+    const startingPrice = config.startingPrice || config.starting_price || 0;
+    if (scenarioType === 'value' && startingPrice > 0) {
+        updatePriceMeter(AppState.currentPrice);
+        const priceMeterPanel = document.querySelector('#currentPrice')?.closest('.bg-slate-900');
+        if (priceMeterPanel) priceMeterPanel.style.display = 'block';
+    } else {
+        const priceMeterPanel = document.querySelector('#currentPrice')?.closest('.bg-slate-900');
+        if (priceMeterPanel) {
+            priceMeterPanel.innerHTML = `
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-sm font-bold text-terminal-accent flex items-center gap-2">
+                        <span>[G]</span> 谈判目标
+                    </h2>
+                </div>
+                <div class="text-sm text-gray-300">${escapeHtml(goalDescription || '达成双方都满意的协议')}</div>
+                <div class="mt-3 text-xs text-terminal-textDim">
+                    <span class="text-terminal-accent">成功标准：</span>
+                    ${escapeHtml(config.success_criteria || config.successCriteria || '找到创造性的双赢解决方案')}
+                </div>
+            `;
+        }
+    }
+
+    updateRelationshipThermometer(AppState.relationshipScore);
+    updateTurnCount(AppState.turnCount);
+    updateOpponentSkill(AppState.opponentActiveSkill);
+
+    // 如果谈判已结束，禁用输入
+    Elements.userInput.disabled = AppState.negotiationStatus !== 'ongoing';
+
+    scrollToBottom();
+}
 
 function renderNegotiationView(scenarioId = 'car_deal') {
     const config = ScenarioConfig[scenarioId] || AppState.scenarios[scenarioId] || ScenarioConfig.car_deal;
@@ -1534,6 +1842,9 @@ Elements.chatForm.addEventListener('submit', async (e) => {
         // 保存消息到状态
         AppState.messages.push({ user: userInput, opponent: response.opponent_reply });
 
+        // 保存场景状态
+        saveCurrentScenarioState();
+
         // 检查谈判状态
         if (response.negotiation_status && response.negotiation_status !== 'ongoing') {
             handleNegotiationEnd(response.negotiation_status, response.status_reason);
@@ -1587,6 +1898,9 @@ function handleNegotiationEnd(status, reason) {
     Elements.chatMessages.appendChild(endMessageDiv);
     scrollToBottom();
 
+    // 保存场景状态
+    saveCurrentScenarioState();
+
     showToast(`${statusText} - ${reason}`, status === 'success' ? 'success' : 'error');
 }
 
@@ -1595,19 +1909,16 @@ Elements.newScenarioBtn.addEventListener('click', () => {
     openScenarioModal();
 });
 
+// AI 随机生成场景按钮
+document.getElementById('randomScenarioBtn')?.addEventListener('click', () => {
+    generateRandomScenario();
+});
+
 // 结束谈判按钮
 Elements.endNegotiationBtn.addEventListener('click', () => {
     showAnalysisView();
     generateAnalysisReport();
 });
-
-// 场景下拉选择
-Elements.scenarioSelect.addEventListener('change', (e) => {
-    switchScenario(e.target.value);
-});
-
-// 重置按钮
-Elements.resetBtn.addEventListener('click', performReset);
 
 // 设置按钮
 Elements.settingsBtn.addEventListener('click', openSettingsModal);
@@ -1622,6 +1933,8 @@ document.getElementById('closeScenarioBtn').addEventListener('click', closeScena
 
 // 返回场景选择按钮
 Elements.backToScenariosBtn.addEventListener('click', () => {
+    // 保存当前场景状态
+    saveCurrentScenarioState();
     showView('scenarios');
     renderScenarioCards();
 });
@@ -1660,6 +1973,9 @@ document.addEventListener('keydown', (e) => {
 async function initialize() {
     // 加载场景列表
     await loadScenarios();
+
+    // 加载保存的场景状态
+    loadSavedScenarioStates();
 
     // 检查是否有保存的 API Key
     const savedApiKey = localStorage.getItem('dealDojo_apiKey');
