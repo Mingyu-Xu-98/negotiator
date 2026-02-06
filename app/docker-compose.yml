@@ -1,0 +1,35 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: app/backend/Dockerfile
+    container_name: deal-dojo-backend
+    ports:
+      - "8700:8700"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8700/api/scenarios"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: app/frontend/Dockerfile
+    container_name: deal-dojo-frontend
+    ports:
+      - "8701:8701"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+networks:
+  default:
+    name: deal-dojo-network
