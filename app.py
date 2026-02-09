@@ -6,7 +6,7 @@ A web app to practice negotiation skills from:
 """
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +16,7 @@ import os
 import json
 import httpx
 import re
+import asyncio
 
 
 def fix_truncated_json(content: str) -> str:
@@ -87,10 +88,10 @@ app.add_middleware(
 # API CONFIGURATION (Environment Variables)
 # =============================================================================
 
-# HoldAI API (默认使用)
-HOLDAI_API_KEY = os.getenv("HOLDAI_API_KEY", "sk-aW-9TEpTx0RnMQkQcXc1qg")
-HOLDAI_API_BASE = os.getenv("HOLDAI_API_BASE", "http://192.168.41.96:4000/v1")
-HOLDAI_MODEL = os.getenv("HOLDAI_MODEL", "GLM-4.7")
+# API 配置 (当前使用火山引擎 doubao)
+HOLDAI_API_KEY = os.getenv("HOLDAI_API_KEY", "aa0a943a-0694-4690-a4bc-f4b087e0a137")
+HOLDAI_API_BASE = os.getenv("HOLDAI_API_BASE", "https://ark.cn-beijing.volces.com/api/v3")
+HOLDAI_MODEL = os.getenv("HOLDAI_MODEL", "doubao-seed-1-8-251228")
 
 # SiliconFlow API (弃用，保留配置)
 SILICONFLOW_API_KEY = os.getenv("SILICONFLOW_API_KEY", "")
@@ -758,7 +759,7 @@ async def chat_proxy(req: ChatRequest):
     }
 
     try:
-        async with httpx.AsyncClient(timeout=60.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=180.0, trust_env=False) as client:
             response = await client.post(
                 f"{base_url}/chat/completions",
                 headers=headers,
@@ -767,18 +768,20 @@ async def chat_proxy(req: ChatRequest):
             response.raise_for_status()
             result = response.json()
 
-            # 处理 GLM 模型的 reasoning_content（思维链模式）
-            # 如果 content 为空但 reasoning_content 有内容，使用 reasoning_content
+            # 处理思维链模型（GLM/doubao-seed 等）的 reasoning_content
             if result.get("choices") and len(result["choices"]) > 0:
                 message = result["choices"][0].get("message", {})
                 content = message.get("content", "")
                 reasoning_content = message.get("reasoning_content", "")
                 finish_reason = result["choices"][0].get("finish_reason", "")
 
-                # 如果 content 为空，使用 reasoning_content
+                if reasoning_content:
+                    print(f"[INFO] Model returned reasoning_content ({len(reasoning_content)} chars)")
+
+                # 如果 content 完全为空且有 reasoning_content，记录警告
+                # 不再自动用 reasoning_content 替换 content，因为推理内容不是合法的业务 JSON
                 if not content and reasoning_content:
-                    result["choices"][0]["message"]["content"] = reasoning_content
-                    content = reasoning_content
+                    print(f"[WARNING] content is empty but reasoning_content exists, content may be missing")
 
                 # 如果响应被截断 (finish_reason: "length")，尝试修复不完整的 JSON
                 if finish_reason == "length" and content:
@@ -798,6 +801,80 @@ async def chat_proxy(req: ChatRequest):
             status_code=500,
             content={"error": f"Request failed: {str(e)}"}
         )
+
+@app.post("/api/chat/stream")
+async def chat_proxy_stream(req: ChatRequest):
+    """Proxy chat requests to AI providers with SSE streaming."""
+    if not HOLDAI_API_KEY:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "HoldAI API key not configured"}
+        )
+
+    api_key = HOLDAI_API_KEY
+    base_url = HOLDAI_API_BASE
+    model = req.model or HOLDAI_MODEL
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    payload = {
+        "model": model,
+        "messages": req.messages,
+        "temperature": req.temperature,
+        "max_tokens": req.max_tokens,
+        "stream": True,
+    }
+
+    async def event_generator():
+        try:
+            async with httpx.AsyncClient(timeout=180.0, trust_env=False) as client:
+                async with client.stream(
+                    "POST",
+                    f"{base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                ) as response:
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        if line.startswith("data: "):
+                            data_str = line[6:]
+                            if data_str.strip() == "[DONE]":
+                                yield f"data: [DONE]\n\n"
+                                break
+                            try:
+                                chunk = json.loads(data_str)
+                                delta = chunk.get("choices", [{}])[0].get("delta", {})
+                                content = delta.get("content", "")
+                                reasoning = delta.get("reasoning_content", "")
+                                # 分离推理过程和正式内容：
+                                # reasoning_content 标记为 thinking，前端可以选择显示"思考中"
+                                # content 才是真正的 JSON 输出
+                                if content:
+                                    yield f"data: {json.dumps({'content': content}, ensure_ascii=False)}\n\n"
+                                elif reasoning:
+                                    yield f"data: {json.dumps({'reasoning': reasoning}, ensure_ascii=False)}\n\n"
+                            except json.JSONDecodeError:
+                                continue
+        except httpx.HTTPStatusError as e:
+            error_msg = f"API error: {e.response.status_code}"
+            yield f"data: {json.dumps({'error': error_msg}, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            error_msg = f"Request failed: {str(e)}"
+            yield f"data: {json.dumps({'error': error_msg}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+    )
+
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):

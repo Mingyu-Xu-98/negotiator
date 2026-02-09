@@ -201,19 +201,15 @@ const Elements = {
 // ========================================
 
 /**
- * 调用后端 AI 代理 API 获取 AI 回应
+ * 构建 AI 请求的消息体（供流式和非流式共用）
  */
-async function callAIAPI(userMessage) {
-    // API 由服务器统一管理，不再使用本地存储的配置
-
-    // 获取当前场景配置
+function buildAIMessages(userMessage) {
     const config = ScenarioConfig[AppState.scenario] || AppState.scenarios[AppState.scenario] || {};
     const scenarioType = config.scenario_type || config.scenarioType || 'value';
     const goalDescription = config.goal_description || config.goalDescription || '';
     const successCriteria = config.success_criteria || config.successCriteria || '';
     const maxRounds = config.max_rounds || config.maxRounds || AppState.maxRounds || 20;
 
-    // 构建场景上下文
     let scenarioContext = `Current Scenario: ${config.name || AppState.scenario}
 Scenario Type: ${scenarioType === 'value' ? 'Value-based (price negotiation)' : 'Non-value (interest-based negotiation)'}
 Opponent: ${config.opponentRole || config.opponent_role}
@@ -230,14 +226,12 @@ BATNA: ${config.batna}
 Current Price: ${AppState.currentPrice}`;
     }
 
-    // 检查是否即将超时
     if (AppState.turnCount + 1 >= maxRounds) {
         scenarioContext += `
 ⚠️ WARNING: This is the LAST round! If no agreement is reached, the negotiation will END as TIMEOUT/FAILED.`;
     }
 
-    // 构建消息历史
-    const messages = [
+    return [
         { role: 'system', content: SYSTEM_PROMPT },
         ...AppState.conversationHistory.slice(-10),
         {
@@ -245,13 +239,229 @@ Current Price: ${AppState.currentPrice}`;
             content: `${scenarioContext}\n\nUser says: "${userMessage}"\n\nRespond with valid JSON only.`
         }
     ];
+}
 
-    // 调用后端代理 API（API配置由服务器统一管理）
+/**
+ * 解析 AI 返回的完整 JSON 内容并更新状态
+ */
+function parseAIResponse(fullContent, userMessage) {
+    const cleanedContent = fullContent.replace(/```json\n?|\n?```/g, '').trim();
+    const result = JSON.parse(cleanedContent);
+
+    AppState.conversationHistory.push({ role: 'user', content: userMessage });
+    AppState.conversationHistory.push({ role: 'assistant', content: cleanedContent });
+
+    if (result.opponent_active_skill) {
+        AppState.opponentActiveSkill = result.opponent_active_skill;
+    }
+
+    if (result.negotiation_status) {
+        AppState.negotiationStatus = result.negotiation_status;
+        AppState.statusReason = result.status_reason || '';
+    }
+
+    return {
+        opponent_reply: result.reply_text || "我需要更多信息。",
+        new_price: result.deal_price_counter || AppState.currentPrice,
+        new_relationship_score: Math.max(0, Math.min(100, AppState.relationshipScore + (result.mood_score_change || 0))),
+        negotiation_status: result.negotiation_status || 'ongoing',
+        status_reason: result.status_reason || '',
+        analysis: {
+            skill_source_cited: result.mentor_analysis?.skill_citation || "谈判技巧分析",
+            mentor_tip: result.mentor_analysis?.feedback || "继续努力！",
+            why_this_skill: result.mentor_analysis?.reasoning || ""
+        }
+    };
+}
+
+/**
+ * 在对手消息气泡中创建空消息，用于流式填充
+ */
+function addStreamingMessage() {
+    const messageDiv = document.createElement('div');
+    messageDiv.className = 'message-enter';
+    messageDiv.innerHTML = `
+        <div class="flex gap-3">
+            <div class="w-8 h-8 bg-slate-700 rounded-full flex items-center justify-center shrink-0">
+                <span class="text-xs text-terminal-text">${getOpponentInitial()}</span>
+            </div>
+            <div class="bg-slate-850 border border-slate-700 px-4 py-2 rounded max-w-[80%]">
+                <p class="text-sm text-gray-200 streaming-text"><span class="streaming-cursor">▌</span></p>
+            </div>
+        </div>
+    `;
+    Elements.chatMessages.appendChild(messageDiv);
+    scrollToBottom();
+    return messageDiv;
+}
+
+/**
+ * 从流式 JSON 文本中提取 reply_text 并实时显示
+ * 当 JSON 还不完整时，尝试提取已有的 reply_text 部分
+ * GLM 输出可能带 ```json 代码块标记，需要先清除
+ */
+function extractReplyTextFromPartial(text) {
+    // 先清除 markdown 代码块标记
+    let cleaned = text.replace(/```json\s*/g, '').replace(/```\s*/g, '');
+
+    // 尝试匹配 "reply_text": "..." 中已有的内容（支持未闭合的字符串）
+    const match = cleaned.match(/"reply_text"\s*:\s*"((?:[^"\\]|\\[\s\S])*)(?:"|$)/);
+    if (match) {
+        try {
+            // 尝试用 JSON.parse 处理转义字符
+            return JSON.parse('"' + match[1] + '"');
+        } catch {
+            // 如果转义不完整（流式中间态），做简单替换
+            return match[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+        }
+    }
+    return null;
+}
+
+/**
+ * 调用后端 AI 流式接口获取 AI 回应（SSE 流式输出）
+ * GLM-4.7 模型会先输出 reasoning_content（思维链推理），再输出 content（JSON结果）
+ * 推理阶段显示"对手正在思考"动画，JSON 阶段实时提取 reply_text 逐字显示
+ */
+async function callAIAPIStream(userMessage) {
+    const messages = buildAIMessages(userMessage);
+
+    const response = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            messages: messages,
+            temperature: 0.7,
+            max_tokens: 32000
+        })
+    });
+
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.error || `API 错误: ${response.status}`);
+    }
+
+    // 隐藏 typing 指示器，显示流式消息气泡
+    setTyping(false);
+    const streamDiv = addStreamingMessage();
+    const textEl = streamDiv.querySelector('.streaming-text');
+
+    let fullContent = '';       // 只收集 content（真正的 JSON 输出）
+    let isThinking = true;      // 是否还在推理阶段
+    let lastDisplayedReply = '';
+    let thinkingDots = 0;
+    let thinkingTimer = null;
+
+    // 推理阶段的"思考中"动画
+    function startThinkingAnimation() {
+        textEl.innerHTML = `<span class="text-terminal-textDim">对手正在思考<span class="thinking-dots">...</span></span><span class="streaming-cursor">▌</span>`;
+        thinkingTimer = setInterval(() => {
+            thinkingDots = (thinkingDots + 1) % 4;
+            const dots = '.'.repeat(thinkingDots || 1);
+            const dotsEl = textEl.querySelector('.thinking-dots');
+            if (dotsEl) dotsEl.textContent = dots;
+        }, 400);
+    }
+
+    function stopThinkingAnimation() {
+        if (thinkingTimer) {
+            clearInterval(thinkingTimer);
+            thinkingTimer = null;
+        }
+    }
+
+    startThinkingAnimation();
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop(); // 保留未完成的行
+
+            for (const line of lines) {
+                if (!line.startsWith('data: ')) continue;
+                const dataStr = line.slice(6).trim();
+                if (dataStr === '[DONE]') continue;
+
+                try {
+                    const data = JSON.parse(dataStr);
+                    if (data.error) throw new Error(data.error);
+
+                    if (data.content) {
+                        // 收到正式 content，说明推理阶段结束
+                        if (isThinking) {
+                            isThinking = false;
+                            stopThinkingAnimation();
+                            textEl.innerHTML = `<span class="streaming-cursor">▌</span>`;
+                        }
+
+                        fullContent += data.content;
+
+                        // 实时提取 reply_text 并显示
+                        const replyText = extractReplyTextFromPartial(fullContent);
+                        if (replyText && replyText !== lastDisplayedReply) {
+                            lastDisplayedReply = replyText;
+                            textEl.innerHTML = `<span>${escapeHtml(replyText)}</span><span class="streaming-cursor">▌</span>`;
+                            scrollToBottom();
+                        }
+                    }
+                    // data.reasoning 是推理过程，保持"思考中"动画即可，不做额外处理
+
+                } catch (e) {
+                    if (e.message && (e.message.startsWith('API error') || e.message.startsWith('Request failed'))) {
+                        throw e;
+                    }
+                    // 忽略解析错误，继续读取
+                }
+            }
+        }
+    } finally {
+        stopThinkingAnimation();
+        reader.releaseLock();
+    }
+
+    if (!fullContent) {
+        streamDiv.remove();
+        throw new Error('AI 返回为空，请重试');
+    }
+
+    // 解析完整 JSON
+    try {
+        const result = parseAIResponse(fullContent, userMessage);
+
+        // 更新气泡内容为最终文本（移除光标）
+        const showSkill = result.analysis?.why_this_skill;
+        textEl.innerHTML = `<span>${escapeHtml(result.opponent_reply)}</span>${showSkill ? `<span class="text-xs text-terminal-accent mt-1 block">AI正在使用: ${escapeHtml(showSkill)}</span>` : ''}`;
+
+        return result;
+    } catch (parseError) {
+        // 解析失败时，在气泡中显示原始回复文本（如果提取到了的话）
+        if (lastDisplayedReply) {
+            textEl.innerHTML = `<span>${escapeHtml(lastDisplayedReply)}</span>`;
+        } else {
+            streamDiv.remove();
+        }
+        console.error('JSON 解析错误:', fullContent, parseError);
+        throw new Error('AI 返回的数据格式不正确，请重试。');
+    }
+}
+
+/**
+ * 调用后端 AI 代理 API 获取 AI 回应（非流式，供分析和场景生成使用）
+ */
+async function callAIAPI(userMessage) {
+    const messages = buildAIMessages(userMessage);
+
     const response = await fetch('/api/chat', {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             messages: messages,
             temperature: 0.7,
@@ -265,45 +475,13 @@ Current Price: ${AppState.currentPrice}`;
     }
 
     const data = await response.json();
-
-    if (data.error) {
-        throw new Error(data.error);
-    }
+    if (data.error) throw new Error(data.error);
 
     const content = data.choices?.[0]?.message?.content;
-    if (!content) {
-        throw new Error('AI 返回为空，请重试');
-    }
+    if (!content) throw new Error('AI 返回为空，请重试');
 
     try {
-        const cleanedContent = content.replace(/```json\n?|\n?```/g, '').trim();
-        const result = JSON.parse(cleanedContent);
-
-        AppState.conversationHistory.push({ role: 'user', content: userMessage });
-        AppState.conversationHistory.push({ role: 'assistant', content: cleanedContent });
-
-        if (result.opponent_active_skill) {
-            AppState.opponentActiveSkill = result.opponent_active_skill;
-        }
-
-        // 更新谈判状态
-        if (result.negotiation_status) {
-            AppState.negotiationStatus = result.negotiation_status;
-            AppState.statusReason = result.status_reason || '';
-        }
-
-        return {
-            opponent_reply: result.reply_text || "我需要更多信息。",
-            new_price: result.deal_price_counter || AppState.currentPrice,
-            new_relationship_score: Math.max(0, Math.min(100, AppState.relationshipScore + (result.mood_score_change || 0))),
-            negotiation_status: result.negotiation_status || 'ongoing',
-            status_reason: result.status_reason || '',
-            analysis: {
-                skill_source_cited: result.mentor_analysis?.skill_citation || "谈判技巧分析",
-                mentor_tip: result.mentor_analysis?.feedback || "继续努力！",
-                why_this_skill: result.mentor_analysis?.reasoning || ""
-            }
-        };
+        return parseAIResponse(content, userMessage);
     } catch (parseError) {
         console.error('JSON 解析错误:', content, parseError);
         throw new Error('AI 返回的数据格式不正确，请重试。');
@@ -314,11 +492,11 @@ Current Price: ${AppState.currentPrice}`;
 const callOpenRouterAPI = callAIAPI;
 
 /**
- * 发送用户消息并获取对手回复
+ * 发送用户消息并获取对手回复（使用流式接口）
  */
 async function sendMessage(userInput) {
     try {
-        return await callAIAPI(userInput);
+        return await callAIAPIStream(userInput);
     } catch (error) {
         console.error('AI API 错误:', error);
         throw error;
@@ -844,6 +1022,10 @@ ${conversationText || '（无对话记录）'}
 
     try {
         // 使用后端代理 API（API 由服务器统一管理）
+        // 分析报告内容较长，模型思考时间可能较久，设置 3 分钟超时
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 180000);
+
         const response = await fetch('/api/chat', {
             method: 'POST',
             headers: {
@@ -856,16 +1038,23 @@ ${conversationText || '（无对话记录）'}
                 ],
                 temperature: 0.7,
                 max_tokens: 32000
-            })
+            }),
+            signal: controller.signal
         });
+        clearTimeout(timeoutId);
 
         if (!response.ok) {
             const errorData = await response.json().catch(() => ({}));
-            throw new Error(errorData.error?.message || `API 错误: ${response.status}`);
+            const errMsg = errorData.error?.message || errorData.error || `API 错误: ${response.status}`;
+            throw new Error(typeof errMsg === 'string' ? errMsg : JSON.stringify(errMsg));
         }
 
         const data = await response.json();
-        const content = data.choices[0].message.content;
+        const content = data.choices?.[0]?.message?.content;
+        if (!content) {
+            throw new Error('AI 返回内容为空');
+        }
+        console.log('[分析报告] AI 原始返回长度:', content.length);
         const cleanedContent = content.replace(/```json\n?|\n?```/g, '').trim();
         const aiAnalysis = JSON.parse(cleanedContent);
 
@@ -1444,7 +1633,10 @@ async function generateRandomScenario() {
         const data = await response.json();
         const prompt = data.prompt_template;
 
-        // 调用后端代理 AI 生成完整场景
+        // 调用后端代理 AI 生成完整场景（设置 3 分钟超时）
+        const sceneController = new AbortController();
+        const sceneTimeoutId = setTimeout(() => sceneController.abort(), 180000);
+
         const aiResponse = await fetch('/api/chat', {
             method: 'POST',
             headers: {
@@ -1457,8 +1649,10 @@ async function generateRandomScenario() {
                 ],
                 temperature: 0.8,
                 max_tokens: 32000
-            })
+            }),
+            signal: sceneController.signal
         });
+        clearTimeout(sceneTimeoutId);
 
         if (!aiResponse.ok) throw new Error('AI 生成失败');
 
@@ -2610,13 +2804,11 @@ Elements.chatForm.addEventListener('submit', async (e) => {
     setTyping(true);
 
     try {
+        // sendMessage 内部会通过流式接口创建对手消息气泡并逐字显示
         const response = await sendMessage(userInput);
 
-        // 隐藏正在输入指示器
-        setTyping(false);
-
-        // 添加对手消息
-        addMessage(response.opponent_reply, false, response.analysis?.why_this_skill);
+        // 流式接口已在内部处理 setTyping(false) 和消息气泡创建
+        // 这里只需更新 HUD 状态面板
 
         // 更新状态
         const config = ScenarioConfig[AppState.scenario] || AppState.scenarios[AppState.scenario] || {};
