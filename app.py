@@ -88,10 +88,10 @@ app.add_middleware(
 # API CONFIGURATION (Environment Variables)
 # =============================================================================
 
-# API 配置 (当前使用火山引擎 doubao)
-HOLDAI_API_KEY = os.getenv("HOLDAI_API_KEY", "aa0a943a-0694-4690-a4bc-f4b087e0a137")
-HOLDAI_API_BASE = os.getenv("HOLDAI_API_BASE", "https://ark.cn-beijing.volces.com/api/v3")
-HOLDAI_MODEL = os.getenv("HOLDAI_MODEL", "doubao-seed-1-8-251228")
+# API 配置 (当前使用阿里云 Qwen)
+HOLDAI_API_KEY = os.getenv("HOLDAI_API_KEY", "sk-5df393cbce39418c9aea6ee47b416a0d")
+HOLDAI_API_BASE = os.getenv("HOLDAI_API_BASE", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+HOLDAI_MODEL = os.getenv("HOLDAI_MODEL", "qwen3-max")
 
 # SiliconFlow API (弃用，保留配置)
 SILICONFLOW_API_KEY = os.getenv("SILICONFLOW_API_KEY", "")
@@ -768,7 +768,7 @@ async def chat_proxy(req: ChatRequest):
             response.raise_for_status()
             result = response.json()
 
-            # 处理思维链模型（GLM/doubao-seed 等）的 reasoning_content
+            # 处理思维链模型的 reasoning_content 和 <think> 标签
             if result.get("choices") and len(result["choices"]) > 0:
                 message = result["choices"][0].get("message", {})
                 content = message.get("content", "")
@@ -779,14 +779,17 @@ async def chat_proxy(req: ChatRequest):
                     print(f"[INFO] Model returned reasoning_content ({len(reasoning_content)} chars)")
 
                 # 如果 content 完全为空且有 reasoning_content，记录警告
-                # 不再自动用 reasoning_content 替换 content，因为推理内容不是合法的业务 JSON
                 if not content and reasoning_content:
                     print(f"[WARNING] content is empty but reasoning_content exists, content may be missing")
+
+                # 清理 Qwen3 等模型在 content 中内嵌的 <think>...</think> 标签
+                if content:
+                    content = re.sub(r'<think>[\s\S]*?</think>', '', content).strip()
+                    result["choices"][0]["message"]["content"] = content
 
                 # 如果响应被截断 (finish_reason: "length")，尝试修复不完整的 JSON
                 if finish_reason == "length" and content:
                     print(f"[WARNING] Response truncated (finish_reason: length)")
-                    # 尝试修复被截断的 JSON
                     content = fix_truncated_json(content)
                     result["choices"][0]["message"]["content"] = content
 
@@ -829,6 +832,9 @@ async def chat_proxy_stream(req: ChatRequest):
     }
 
     async def event_generator():
+        in_think_tag = False  # 追踪是否在 <think> 标签内
+        think_buffer = ""     # 缓冲区，用于检测跨chunk的标签
+
         try:
             async with httpx.AsyncClient(timeout=180.0, trust_env=False) as client:
                 async with client.stream(
@@ -849,11 +855,32 @@ async def chat_proxy_stream(req: ChatRequest):
                                 delta = chunk.get("choices", [{}])[0].get("delta", {})
                                 content = delta.get("content", "")
                                 reasoning = delta.get("reasoning_content", "")
-                                # 分离推理过程和正式内容：
-                                # reasoning_content 标记为 thinking，前端可以选择显示"思考中"
-                                # content 才是真正的 JSON 输出
+
+                                # 处理 Qwen3 等模型在 content 中内嵌 <think>...</think> 的情况
                                 if content:
-                                    yield f"data: {json.dumps({'content': content}, ensure_ascii=False)}\n\n"
+                                    think_buffer += content
+                                    # 处理 <think> 开始标签
+                                    if not in_think_tag and "<think>" in think_buffer:
+                                        before = think_buffer[:think_buffer.index("<think>")]
+                                        in_think_tag = True
+                                        think_buffer = think_buffer[think_buffer.index("<think>"):]
+                                        if before.strip():
+                                            yield f"data: {json.dumps({'content': before}, ensure_ascii=False)}\n\n"
+                                    # 处理 </think> 结束标签
+                                    if in_think_tag and "</think>" in think_buffer:
+                                        after = think_buffer[think_buffer.index("</think>") + len("</think>"):]
+                                        in_think_tag = False
+                                        think_buffer = ""
+                                        if after.strip():
+                                            yield f"data: {json.dumps({'content': after}, ensure_ascii=False)}\n\n"
+                                    elif not in_think_tag:
+                                        # 不在 think 标签内，正常输出
+                                        yield f"data: {json.dumps({'content': think_buffer}, ensure_ascii=False)}\n\n"
+                                        think_buffer = ""
+                                    else:
+                                        # 在 think 标签内，作为推理内容发送
+                                        yield f"data: {json.dumps({'reasoning': think_buffer}, ensure_ascii=False)}\n\n"
+                                        think_buffer = ""
                                 elif reasoning:
                                     yield f"data: {json.dumps({'reasoning': reasoning}, ensure_ascii=False)}\n\n"
                             except json.JSONDecodeError:

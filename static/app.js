@@ -245,7 +245,7 @@ Current Price: ${AppState.currentPrice}`;
  * 解析 AI 返回的完整 JSON 内容并更新状态
  */
 function parseAIResponse(fullContent, userMessage) {
-    const cleanedContent = fullContent.replace(/```json\n?|\n?```/g, '').trim();
+    const cleanedContent = fullContent.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/```json\n?|\n?```/g, '').trim();
     const result = JSON.parse(cleanedContent);
 
     AppState.conversationHistory.push({ role: 'user', content: userMessage });
@@ -1055,7 +1055,7 @@ ${conversationText || '（无对话记录）'}
             throw new Error('AI 返回内容为空');
         }
         console.log('[分析报告] AI 原始返回长度:', content.length);
-        const cleanedContent = content.replace(/```json\n?|\n?```/g, '').trim();
+        const cleanedContent = content.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/```json\n?|\n?```/g, '').trim();
         const aiAnalysis = JSON.parse(cleanedContent);
 
         // 直接使用 AI 的分析结果
@@ -1658,7 +1658,7 @@ async function generateRandomScenario() {
 
         const aiData = await aiResponse.json();
         const content = aiData.choices[0].message.content;
-        const cleanedContent = content.replace(/```json\n?|\n?```/g, '').trim();
+        const cleanedContent = content.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/```json\n?|\n?```/g, '').trim();
         const scenarioData = JSON.parse(cleanedContent);
 
         // 直接创建场景并保存到后端

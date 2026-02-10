@@ -9,13 +9,17 @@ const BACKEND_URL = process.env.BACKEND_URL || 'http://backend:8700';
 console.log('Backend URL:', BACKEND_URL);
 
 // Proxy API requests to backend
-app.use('/api', createProxyMiddleware({
+// http-proxy-middleware v3: pathFilter 在 options 中，全局 use 匹配 /api/**
+app.use(createProxyMiddleware({
   target: BACKEND_URL,
   changeOrigin: true,
-  logLevel: 'debug',
-  onError: (err, req, res) => {
-    console.error('Proxy error:', err);
-    res.status(500).json({ error: 'Proxy error' });
+  pathFilter: '/api/**',
+  logger: console,
+  on: {
+    error: (err, req, res) => {
+      console.error('Proxy error:', err);
+      res.status(500).json({ error: 'Proxy error' });
+    }
   }
 }));
 
