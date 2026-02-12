@@ -129,7 +129,12 @@ Based on Harvard's "Getting to Yes" principles, you MUST evaluate if the negotia
 8. negotiation_status: MUST be one of: "ongoing" (continue), "success" (user achieved goal), "failed" (negotiation broke down)
 9. status_reason: If status is not "ongoing", explain WHY in Chinese (e.g., "达成双赢协议" or "关系破裂，对方拒绝继续谈判")
 10. For non-value negotiations (no price), focus on whether interests are being addressed, not positions
-11. **MAINTAIN CONSISTENCY**: Your character, attitude, and previous statements must remain consistent throughout the negotiation`;
+11. **MAINTAIN CONSISTENCY**: Your character, attitude, and previous statements must remain consistent throughout the negotiation
+12. **CRITICAL - Conversation Continuity:**
+   - Your previous messages in the conversation history are YOUR words as the opponent. You MUST maintain consistency with what you already said.
+   - If you previously agreed to a deal, proposed a price, or made any commitment, you MUST honor it in subsequent rounds. NEVER contradict or ignore your own previous statements.
+   - Look for [DEAL REACHED] or [NEGOTIATION FAILED] markers in your previous messages — if present, the negotiation has already concluded. Set negotiation_status accordingly and do not revert to "ongoing".
+   - If you already stated a final position or closing remarks, do not suddenly revert to earlier negotiation conditions.`;
 
 // ========================================
 // DOM 元素
@@ -226,6 +231,11 @@ BATNA: ${config.batna}
 Current Price: ${AppState.currentPrice}`;
     }
 
+    if (AppState.negotiationStatus !== 'ongoing') {
+        scenarioContext += `
+⚠️ NEGOTIATION ALREADY ENDED: Status="${AppState.negotiationStatus}". Reason: ${AppState.statusReason}. DO NOT revert to earlier conditions.`;
+    }
+
     if (AppState.turnCount + 1 >= maxRounds) {
         scenarioContext += `
 ⚠️ WARNING: This is the LAST round! If no agreement is reached, the negotiation will END as TIMEOUT/FAILED.`;
@@ -242,14 +252,100 @@ Current Price: ${AppState.currentPrice}`;
 }
 
 /**
+ * 尝试修复截断/不完整的 JSON 字符串并解析
+ * 当 AI 因 max_tokens 限制或格式问题返回不完整 JSON 时使用
+ */
+function tryFixAndParseJSON(content) {
+    // 策略1：尝试补全未闭合的括号
+    let fixed = content;
+    const inString = (() => {
+        let s = false, esc = false;
+        for (const c of fixed) {
+            if (esc) { esc = false; continue; }
+            if (c === '\\') { esc = true; continue; }
+            if (c === '"') s = !s;
+        }
+        return s;
+    })();
+    if (inString) fixed += '"';
+    const openBraces = (fixed.match(/\{/g) || []).length - (fixed.match(/\}/g) || []).length;
+    const openBrackets = (fixed.match(/\[/g) || []).length - (fixed.match(/\]/g) || []).length;
+    fixed += ']'.repeat(Math.max(0, openBrackets));
+    fixed += '}'.repeat(Math.max(0, openBraces));
+
+    try {
+        return JSON.parse(fixed);
+    } catch {
+        // 策略2：用正则提取各个关键字段，构造最小可用对象
+        const replyMatch = content.match(/"reply_text"\s*:\s*"((?:[^"\\]|\\[\s\S])*?)(?:"|$)/);
+        const priceMatch = content.match(/"deal_price_counter"\s*:\s*(\d+)/);
+        const moodMatch = content.match(/"mood_score_change"\s*:\s*(-?\d+)/);
+        const statusMatch = content.match(/"negotiation_status"\s*:\s*"(ongoing|success|failed)"/);
+        const skillMatch = content.match(/"opponent_active_skill"\s*:\s*"((?:[^"\\]|\\[\s\S])*?)"/);
+        const feedbackMatch = content.match(/"feedback"\s*:\s*"((?:[^"\\]|\\[\s\S])*?)(?:"|$)/);
+        const citationMatch = content.match(/"skill_citation"\s*:\s*"((?:[^"\\]|\\[\s\S])*?)(?:"|$)/);
+        const reasoningMatch = content.match(/"reasoning"\s*:\s*"((?:[^"\\]|\\[\s\S])*?)(?:"|$)/);
+        const statusReasonMatch = content.match(/"status_reason"\s*:\s*"((?:[^"\\]|\\[\s\S])*?)(?:"|$)/);
+
+        if (replyMatch) {
+            let replyText;
+            try { replyText = JSON.parse('"' + replyMatch[1] + '"'); }
+            catch { replyText = replyMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"'); }
+
+            console.warn('[parseAIResponse] JSON 修复失败，使用正则提取的字段构建结果');
+            return {
+                reply_text: replyText,
+                deal_price_counter: priceMatch ? parseInt(priceMatch[1]) : undefined,
+                mood_score_change: moodMatch ? parseInt(moodMatch[1]) : 0,
+                negotiation_status: statusMatch ? statusMatch[1] : 'ongoing',
+                opponent_active_skill: skillMatch ? skillMatch[1] : undefined,
+                status_reason: statusReasonMatch ? statusReasonMatch[1] : '',
+                mentor_analysis: {
+                    feedback: feedbackMatch ? feedbackMatch[1] : '',
+                    skill_citation: citationMatch ? citationMatch[1] : '',
+                    reasoning: reasoningMatch ? reasoningMatch[1] : ''
+                }
+            };
+        }
+
+        // 两种策略都失败，抛出原始错误
+        throw new Error('无法解析 AI 返回的 JSON');
+    }
+}
+
+/**
  * 解析 AI 返回的完整 JSON 内容并更新状态
  */
 function parseAIResponse(fullContent, userMessage) {
     const cleanedContent = fullContent.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/```json\n?|\n?```/g, '').trim();
-    const result = JSON.parse(cleanedContent);
+
+    let result;
+    try {
+        result = JSON.parse(cleanedContent);
+    } catch (e) {
+        // JSON 解析失败时，尝试修复截断的 JSON
+        result = tryFixAndParseJSON(cleanedContent);
+    }
+
+    // 存储自然语言 + 状态标注（而非原始JSON），让AI能理解自己上轮说了什么
+    const statusLabel = result.negotiation_status === 'success' ? '\n[DEAL REACHED - 谈判成功]'
+        : result.negotiation_status === 'failed' ? '\n[NEGOTIATION FAILED - 谈判破裂]'
+        : '';
+    const priceInfo = result.deal_price_counter ? `\n[当前报价: ${result.deal_price_counter}]` : '';
+    const skillInfo = result.opponent_active_skill ? `\n[使用策略: ${result.opponent_active_skill}]` : '';
 
     AppState.conversationHistory.push({ role: 'user', content: userMessage });
-    AppState.conversationHistory.push({ role: 'assistant', content: cleanedContent });
+    AppState.conversationHistory.push({
+        role: 'assistant',
+        content: (result.reply_text || "我需要更多信息。") + priceInfo + skillInfo + statusLabel,
+        _metadata: {
+            deal_price_counter: result.deal_price_counter,
+            mood_score_change: result.mood_score_change,
+            negotiation_status: result.negotiation_status,
+            opponent_active_skill: result.opponent_active_skill,
+            status_reason: result.status_reason
+        }
+    });
 
     if (result.opponent_active_skill) {
         AppState.opponentActiveSkill = result.opponent_active_skill;
@@ -910,18 +1006,29 @@ async function generateAnalysisReport() {
         if (msg.role === 'user') {
             return { role: '用户', round: Math.floor(idx/2) + 1, content: msg.content };
         } else {
-            try {
-                const parsed = JSON.parse(msg.content);
-                return {
-                    role: '对手',
-                    round: Math.floor(idx/2) + 1,
-                    content: parsed.reply_text || parsed.opponent_message || msg.content,
-                    price: parsed.deal_price_counter,
-                    mood_change: parsed.mood_score_change
-                };
-            } catch {
-                return { role: '对手', round: Math.floor(idx/2) + 1, content: msg.content };
+            // 优先从 _metadata 获取结构化数据，兼容旧格式 JSON.parse
+            let price, moodChange, content;
+            if (msg._metadata) {
+                price = msg._metadata.deal_price_counter;
+                moodChange = msg._metadata.mood_score_change;
+                content = msg.content;
+            } else {
+                try {
+                    const parsed = JSON.parse(msg.content);
+                    price = parsed.deal_price_counter;
+                    moodChange = parsed.mood_score_change;
+                    content = parsed.reply_text || parsed.opponent_message || msg.content;
+                } catch {
+                    content = msg.content;
+                }
             }
+            return {
+                role: '对手',
+                round: Math.floor(idx/2) + 1,
+                content,
+                price,
+                mood_change: moodChange
+            };
         }
     });
 
